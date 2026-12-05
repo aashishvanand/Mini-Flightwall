@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import Alert from '@mui/material/Alert';
 import AppBar from '@mui/material/AppBar';
 import Box from '@mui/material/Box';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
@@ -19,15 +20,17 @@ import Tooltip from '@mui/material/Tooltip';
 import TuneIcon from '@mui/icons-material/Tune';
 import Typography from '@mui/material/Typography';
 import WifiIcon from '@mui/icons-material/Wifi';
-import { getJson } from './api.js';
-import ConfigForm from './components/ConfigForm.jsx';
+import { getJson, poll } from './api.js';
 import Dashboard from './components/Dashboard.jsx';
-import LogViewer from './components/LogViewer.jsx';
 import Logo from './components/Logo.jsx';
-import SystemTab from './components/SystemTab.jsx';
-import WifiScan from './components/WifiScan.jsx';
 import buildTheme from './theme.js';
 import useColorMode from './useColorMode.js';
+
+// The Dashboard is in the main bundle; the other tabs load on first use.
+const ConfigForm = lazy(() => import('./components/ConfigForm.jsx'));
+const LogViewer = lazy(() => import('./components/LogViewer.jsx'));
+const SystemTab = lazy(() => import('./components/SystemTab.jsx'));
+const WifiScan = lazy(() => import('./components/WifiScan.jsx'));
 
 const STATUS_POLL_MS = 3000;
 
@@ -41,26 +44,21 @@ const TABS = [
 
 export default function App() {
   const [status, setStatus] = useState(null);
+  const [failures, setFailures] = useState(0);
   const [tab, setTab] = useState(0);
   const [mode, toggleMode] = useColorMode();
   const theme = useMemo(() => buildTheme(mode), [mode]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const poll = () => {
-      getJson('/api/status')
-        .then((s) => {
-          if (!cancelled) setStatus(s);
-        })
-        .catch(() => {});
-    };
-    poll();
-    const id = setInterval(poll, STATUS_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
+  // Paused while the tab is hidden; backs off while the board is unreachable.
+  useEffect(
+    () =>
+      poll(
+        () => getJson('/api/status', 5000).then(setStatus),
+        STATUS_POLL_MS,
+        setFailures,
+      ),
+    [],
+  );
 
   useEffect(() => {
     if (status?.hostname) document.title = status.hostname;
@@ -91,7 +89,12 @@ export default function App() {
               </Stack>
             )}
             <Tooltip title={mode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
-              <IconButton size="small" onClick={toggleMode} color="inherit">
+              <IconButton
+                size="small"
+                onClick={toggleMode}
+                color="inherit"
+                aria-label={mode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
                 {mode === 'dark' ? <Brightness7Icon fontSize="small" /> : <Brightness4Icon fontSize="small" />}
               </IconButton>
             </Tooltip>
@@ -116,7 +119,14 @@ export default function App() {
         </AppBar>
 
         <Container maxWidth="md" sx={{ py: 3 }}>
-          <Component status={needsStatus ? status : undefined} />
+          {failures >= 2 && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              Board unreachable -- retrying{status ? '. The values below are from the last successful update.' : '.'}
+            </Alert>
+          )}
+          <Suspense fallback={<Typography color="text.secondary">Loading...</Typography>}>
+            <Component status={needsStatus ? status : undefined} />
+          </Suspense>
         </Container>
       </Box>
     </ThemeProvider>

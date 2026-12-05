@@ -2,29 +2,29 @@ import { useEffect, useRef } from 'react';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
 import Stack from '@mui/material/Stack';
-import { getText } from '../api.js';
+import { getText, poll } from '../api.js';
 
 const LOG_POLL_MS = 5000;
 
 export default function LogViewer() {
   const preRef = useRef(null);
 
-  useEffect(() => {
-    const refresh = () => {
-      getText('/api/log')
-        .then((text) => {
-          const el = preRef.current;
-          if (!el) return;
-          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
-          el.textContent = text;
-          if (atBottom) el.scrollTop = el.scrollHeight;
-        })
-        .catch(() => {});
-    };
-    refresh();
-    const id = setInterval(refresh, LOG_POLL_MS);
-    return () => clearInterval(id);
-  }, []);
+  // Paused while the tab is hidden, like the status poll.
+  useEffect(
+    () =>
+      poll(
+        () =>
+          getText('/api/log').then((text) => {
+            const el = preRef.current;
+            if (!el) return;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+            el.textContent = text;
+            if (atBottom) el.scrollTop = el.scrollHeight;
+          }),
+        LOG_POLL_MS,
+      ),
+    [],
+  );
 
   return (
     <Stack spacing={1}>

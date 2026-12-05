@@ -161,36 +161,46 @@ Five sections of 6×8 px text (size 1), separated by 2 px gaps. The logo sits at
 
 `n8n/matrix64_aircraft_workflow.json` here is a standalone, self-contained
 template — just the matrix panel's branch, no Ulanzi AWTRIX/TC002 clock
-nodes. It's the same logic this build's actual feeder runs for the matrix
-(the real feeder's workflow additionally drives two Ulanzi clocks off the
-same position/route data — see the sibling `Ulanzi Feeder` repo's
-`n8n_aircraft_workflow.json` if you want that combined setup instead).
+nodes. It is **generated** from the live combined workflow (which also drives
+two Ulanzi clocks) by the sibling `Ulanzi Feeder` repo's `export_template.py`,
+so it always carries the same logic; don't edit it by hand. The combined
+workflow's local copy is `matrix64_aircraft_workflow.local.json` here
+(gitignored), byte-identical to `Ulanzi Feeder/n8n_aircraft_workflow.local.json`.
 
 Nodes, in order:
 
 ```
 Every 30s
   -> Config (edit per location)
-  -> Get/Refresh OpenSky Token -> Fetch Nearby States (OpenSky)   -\
-     Fetch Nearby States (FR24)                                    >-- Merge Position Data -> Nearest Aircraft
+  -> Fetch Nearby States (OpenSky, OAuth2 credential) -\
+     Fetch Nearby States (FR24)                         >-- Merge Position Data -> Nearest Aircraft
   -> Aircraft Found?
-       true  -> Lookup Route (adsbdb)  -\
-                Verify Route (FR24)      >-- Merge Route Data -> Compare Routes -> Lookup Icon -\
-                Lookup Aircraft (adsbdb) ---------------------------------------------------- >-- Merge Matrix Data -> Build Payload (Matrix64) -> Push to Matrix
-       false -> Clear Matrix
+       true  -> Lookup Route (adsbdb) -> Compare Routes -> Lookup Icon -\
+                Lookup Aircraft (adsbdb, cached) ------------------------ >-- Merge Matrix Data
+                  -> Build Payload (Matrix64) -> Push to Matrix -> Record Push (Matrix) -> Health Alert
+       false -> Sky Empty?
+                  true  (EMPTY: a feed answered, nothing in range)  -> Clear Matrix
+                  false (UPSTREAM_ERROR: both feeds failed)         -> Health Alert (display left as is)
 ```
 
 - **Position**: OpenSky and FlightRadar24's live feed are merged and
   de-duplicated by `icao24` — the two networks' ADS-B ground receivers
   overlap but aren't identical, so combining them catches aircraft one
-  network's receivers missed but the other's caught.
+  network's receivers missed but the other's caught. Altitude is
+  normalized to feet here (OpenSky reports metres, FR24 feet). If *both*
+  feeds fail, that's treated as an outage, not an empty sky: the panel is
+  left alone (and falls back to the clock by itself after 5 minutes, see
+  "Reliability"), instead of being cleared.
 - **Route**: adsbdb resolves a callsign to an airline/origin/destination,
   but that table is static and can go stale (flight numbers get reused
   across seasons/codeshares). `Compare Routes` cross-checks it against
-  FlightRadar24's live feed for the same callsign and trusts the FR24
+  FlightRadar24's live feed (the same response the position step already
+  fetched, matched by `icao24` first, then callsign) and trusts the FR24
   match when one exists; adsbdb's route is only used when FR24 has
-  nothing *and* the aircraft's current position is geographically
-  plausible for adsbdb's claimed origin/destination.
+  nothing *and* the aircraft is near one of adsbdb's airports or within
+  100 km of the track between them. adsbdb's flight number (`SQ12`) is
+  only shown alongside adsbdb's own route; otherwise the panel shows the
+  ATC callsign.
 - **Aircraft type**: adsbdb's `/v0/aircraft/{icao24}` lookup is the
   richer source (full manufacturer name + ICAO type), but doesn't have
   every hex (private/GA aircraft, newly registered, or a hex reassigned
@@ -212,12 +222,15 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
    ```
    This creates the `airline_icons` table and loads 345 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`. It's safe to re-run.
 2. **Import** `n8n/matrix64_aircraft_workflow.json` (**Workflows > Import from File**).
-3. **Open the `Lookup Icon` node and select the `airline_icons` table.** Table IDs are different on every n8n instance, so the template ships with none selected. Without this step, no logo appears on the panel.
-4. **Fill in `Config (edit per location)`:**
-   - `HOME_LAT` / `HOME_LON` — your location's coordinates (placeholders are `0.0` — replace before running)
+3. **Open the `Lookup Icon` node and select the `airline_icons` table** (the template has a `YOUR_AIRLINE_ICONS_TABLE_ID` placeholder; table IDs differ per n8n instance). Without this step, no logo appears on the panel.
+4. **Create the OpenSky credential:** an **OAuth2 API** credential named `OpenSky API` — Grant Type *Client Credentials*, Access Token URL `https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`, your [OpenSky API client](https://opensky-network.org/apidoc/rest.html#authentication) id/secret, Authentication *Send credentials in body* — and select it in **Fetch Nearby States**. n8n stores and refreshes the token encrypted, so the secret never appears in the workflow or its executions.
+5. **Fill in `Config (edit per location)`:**
+   - `HOME_LAT` / `HOME_LON` — your location's coordinates (placeholders are `0` — replace before running)
    - `RADIUS_DEG` — search radius in degrees (default `0.15` ≈ ~16km)
-   - `MATRIX_IP` — your ESP32's LAN IP (placeholder `192.168.1.50`)
-   - `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` — from your [OpenSky API client credentials](https://opensky-network.org/apidoc/rest.html#authentication)
+   - `MATRIX_IP` — your ESP32's LAN IP (placeholder `YOUR_MATRIX_IP`)
+6. Optional: connect a notification node (ntfy, email, ...) to **Health Alert**'s output. It emits an item when both position feeds have been down for ~5 minutes, when the matrix has rejected 10 pushes in a row, and when it recovers.
+
+The workflow settings in the template keep successful executions out of the database (`saveDataSuccessExecution: none`), give every HTTP request a timeout (5s feeds, 4s adsbdb, 3s matrix) with no retries inside a run (the next 30s poll is the retry), and cap a run at 28s so runs never overlap.
 
 Then activate it. It polls every 30 seconds, finds the nearest airborne aircraft, looks up and verifies its route and aircraft type, and pushes a display payload to the matrix. FlightRadar24's feed here is its unofficial public `data-cloud.flightradar24.com/zones/fcgi/feed.js` endpoint. It isn't an official or documented API: FR24 can change, rate-limit or block it at any time, and using it may go against their terms of service. Keep it to personal use and proceed with caution, or use [FR24's official API](https://fr24api.flightradar24.com/) for anything dependable or commercial. If it's ever unreachable, the workflow just falls back to OpenSky-only positioning and adsbdb-only routing (via the plausibility check above), same as before FR24 was added.
 
@@ -267,17 +280,21 @@ normal operation, they exist for the page's own JS to call.
 |---|---|---|
 | `/` | GET | Admin dashboard -- live preview, status, WiFi scan, config, log, reboot, firmware update |
 | `/api/status` | GET | JSON status snapshot (uptime, heap/PSRAM, WiFi, whether an icon is showing, current config, what's showing) |
-| `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server (form-encoded, persisted to NVS). **Requires HTTP Basic Auth** |
-| `/api/reboot` | POST | Reboot the board |
+| `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
+| `/api/reboot` | POST | Reboot the board. **Auth** |
 | `/api/log` | GET | Tail of the in-memory log ring buffer (plain text) |
-| `/api/wifi/scan` | GET | JSON list of nearby SSIDs (blocks ~1-2s; the panel's scroll will visibly pause) |
-| `/api/ota` | POST | Flash a new firmware `.bin` (multipart/form-data) and reboot into it. **Requires HTTP Basic Auth** -- see "OTA firmware updates" below |
-| `/api/web/upload` | POST | Write one file (multipart/form-data, field `file`, uploaded with its filename set to the relative target path, e.g. `assets/index-XYZ.js.gz`) to `/web/<filename>` on the FATFS partition. **Requires HTTP Basic Auth**. Used by `tools/deploy_web.py`, not meant to be called by hand |
-| `/api/web/clear` | POST | Recursively delete everything under `/web/` on FATFS, ahead of a fresh deploy. **Requires HTTP Basic Auth** |
+| `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). Scan only -- the board joins the network in `secrets.h`. **Auth** |
+| `/api/ota` | POST | Flash a new firmware `.bin` (multipart/form-data: optional `version`, `size` -- required for signed OTA -- then the file) and reboot into it. A request without a file is refused. **Auth** -- see "OTA firmware updates" below |
+| `/api/web/clear` | POST | Empty the staging area `/web.next/` ahead of a deploy. **Auth** |
+| `/api/web/upload` | POST | Write one file (multipart, field `file`, filename = the relative target path, e.g. `assets/index-XYZ.js.gz`) into `/web.next/`. Safe relative `.gz` paths only, 4MB per file; answers with the bytes written. **Auth**. Used by `tools/deploy_web.py` |
+| `/api/web/commit` | POST | Swap the staged `/web.next/` in for the live `/web/` (refused unless it has an `index.html.gz`). **Auth** |
+| `/api/fat/format` | POST | Erase and re-create the FATFS partition -- the recovery path if it stops mounting (the firmware never formats a previously working partition by itself). Erases the admin console; redeploy it afterwards. **Auth** |
+
+**Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). With the default `changeme` password, all of these writes are refused outright -- set real credentials in `secrets.h`. `/api/display` rejects bodies over 4KB and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
 
 ## Admin web console
 
-`http://<board-ip>/` -- a React + MUI single-page app (source under
+`http://<board-ip>/` or `http://<hostname>.local/` (mDNS, hostname from the Config tab; default `miniflightwall.local`) -- a React + MUI single-page app (source under
 `matrix64/03_aircraft_display/web/`), not a status page: the panel preview
 and status numbers auto-refresh via JS polling `/api/status` and
 `/debug/screenshot.bmp` (no need to reload the page). From it you can scan
@@ -295,19 +312,32 @@ running. This means UI changes can be redeployed without a full firmware
 reflash, and there's no realistic firmware-size pressure from the UI's
 bundle size (React + MUI, gzipped, is well under 1% of the partition).
 
-To build and deploy it:
+To build and deploy it (firmware 1.4.0+):
 
 ```bash
-python3 tools/deploy_web.py <board-ip>
+python3 tools/deploy_web.py <board-ip-or-hostname.local>
 ```
 
-`deploy_web.py` runs `npm install`/`npm run build` in `web/` (skip with
-`--skip-build` if you've already built it), gzips every output file (the
-firmware only ever looks up `<path>.gz` on FATFS), clears `/web/` on the board first
-(Vite hashes output filenames per build, so stale files from a previous
-deploy would otherwise accumulate forever), then uploads everything via
-`/api/web/upload`. It prompts for the admin credentials the same way the
-OTA/config endpoints do -- see below.
+`deploy_web.py` runs `npm ci`/`npm run build` in `web/` (skip with
+`--skip-build` if you've already built it) and gzips every output file (the
+firmware only ever looks up `<path>.gz` on FATFS). The deploy is staged: it
+empties `/web.next/` on the board, uploads every file there and checks each
+one's size against what the board wrote, then calls `/api/web/commit` to swap
+the new build in for the live one, and finally fetches every file back
+through the live server and compares it byte for byte. A failed or
+interrupted deploy leaves the running console untouched. The admin password
+comes from `$MFW_ADMIN_PASSWORD` or a prompt -- never a command-line flag,
+which other local users could see in the process list.
+
+The console pauses its polling in background tabs, backs off and shows a
+"board unreachable" banner when the board stops answering, and loads the
+non-Dashboard tabs on demand.
+
+**Network boundary:** responses carry a Content-Security-Policy, `nosniff`
+and `frame-ancestors 'none'`, but Basic Auth and every API call are still
+plaintext HTTP. Keep the board LAN-only -- no port forwarding or WAN
+exposure -- and ideally on an IoT VLAN that only your n8n host and admin
+machine can reach.
 
 Like every other endpoint on this board, most of the console has **no
 authentication** -- it trusts the LAN the same way `/api/display` always
@@ -325,27 +355,49 @@ The Firmware update section of `/` accepts a compiled `.bin` (Arduino IDE:
 practical -- see "Arduino IDE setup"), rebooting into it automatically on
 success.
 
-Unlike every other endpoint on this board, `/api/ota`, `/api/web/upload`,
-`/api/web/clear` (all three: arbitrary writes to internal flash), and
-`/api/config` (which can change the hostname or force a timezone) require
-HTTP Basic Auth -- your browser will prompt once and cache the credentials
-for the origin. Set `ADMIN_USER`/`ADMIN_PASSWORD` in `secrets.h` (see
-`secrets.h.example`); left unset, both fall back to `admin`/`changeme`,
-which is fine for a private LAN but the firmware logs a warning at boot if
-you're still on it. Every other endpoint stays unauthenticated, same
-LAN-only trust model as always -- these specifically were judged too risky
-to leave open (a bad `/api/display` push shows a wrong flight number; a bad
-`/api/ota` or `/api/web/upload` push replaces the firmware or the console).
+The endpoints that write to flash or change the board (OTA, web deploy,
+config, reboot, FATFS format) and the WiFi scan require HTTP Basic Auth --
+your browser will prompt once and cache the credentials for the origin --
+and refuse cross-origin requests, including the multipart uploads. Set
+`ADMIN_USER`/`ADMIN_PASSWORD` in `secrets.h` (see `secrets.h.example`). If
+`ADMIN_PASSWORD` is left at the fallback `changeme`, those writes are
+**refused** (from 1.4.0; earlier builds only logged a warning) -- the panel
+itself keeps working, but you need a USB flash with real credentials to
+change anything. The UI's progress bar, version check after the reboot and
+duplicate-submit blocking are in the System tab.
 
-**Automatic rollback:** if a flashed firmware image fails to reach the end
-of `setup()` three boots in a row -- crashing or hanging every time, before
-WiFi/matrix/NTP/the web server are all confirmed up -- the board reverts to
-whichever partition last booted successfully and reboots into that instead,
-recovering from a bad flash without needing physical USB access. This is a
-software-level reimplementation of the idea (a boot-attempt counter and a
-"last known good partition" label, both in NVS), not ESP-IDF's own
-bootloader app-rollback feature -- the precompiled Arduino bootloader
-doesn't have that enabled, and toggling it isn't exposed through the IDE.
+**Automatic rollback:** the ESP32 core's bootloader has app rollback
+enabled. A freshly OTA-flashed image boots as "pending verification" and is
+only marked valid after it has run healthily for 90 seconds (loop running,
+web server serving, watchdog fed). If it crashes, hangs into the watchdog or
+resets for any other reason before that -- including before `setup()` even
+runs -- the bootloader boots the previous image instead. (Up to 1.3.x this
+was a hand-rolled boot counter in NVS that only covered `setup()`.)
+
+**Signed OTA (optional):** with a public key compiled in, `/api/ota` only
+accepts images signed by your private key -- the `version` field is a
+downgrade guard, not an authenticity check. To enable it:
+
+```bash
+TOOL=~/Library/Arduino15/packages/esp32/hardware/esp32/3.3.12/tools/bin_signing.py   # pip install cryptography
+mkdir -p ~/.config/miniflightwall
+python3 $TOOL --generate-key rsa-2048 --out ~/.config/miniflightwall/ota_private_key.pem
+python3 $TOOL --extract-pubkey ~/.config/miniflightwall/ota_private_key.pem \
+  --out matrix64/03_aircraft_display/ota_public_key.pem    # also writes ota_public_key.h
+```
+
+Then flash once over USB (the board must be running a key-aware build before
+it can verify anything). From then on, sign every OTA image:
+`python3 $TOOL --bin 03_aircraft_display.ino.bin --key ~/.config/miniflightwall/ota_private_key.pem --out signed.bin`
+and upload `signed.bin` (`deploy_all.sh` does this when `MFW_OTA_KEY` points
+at the private key). `ota_public_key.*` and `*.pem` are gitignored; keep the
+private key backed up and out of the repo -- without it, only a USB flash
+can update the board.
+
+**FATFS:** a virgin partition is formatted on its first mount, as before.
+After that the firmware never formats it on its own: a mount failure is
+logged and the console is unavailable until you fix it or call
+`/api/fat/format` deliberately.
 
 ### Reliability
 
@@ -366,6 +418,15 @@ months, not weeks:
   watchdog, ...) is logged at the top of every boot, visible in `/api/log`
   -- useful for diagnosing an unexpected reboot after the fact without
   physical USB access.
+- **WiFi**: the driver's auto-reconnect handles drops; the firmware only
+  nudges it with a reconnect on a backoff (5s doubling to 5 minutes) if it
+  stays down, instead of hammering `WiFi.reconnect()` every 5 seconds.
+  Uploads feed the watchdog only while data keeps arriving.
+- **Timezone**: the auto (IP-geolocated) UTC offset is re-resolved once a
+  day, so DST changes are picked up without a reboot. `/api/status` reports
+  the offset actually in use (`activeTzOffsetSec`, `tzSource`).
+- **Scrolling**: a re-push of the same aircraft (every 30s, with fresh
+  altitude/progress) no longer restarts lines that are mid-scroll.
 - **Night mode**: optional brightness schedule (Config section of `/`) --
   dims to a lower brightness during a configured local-time window (default
   23:00-06:00) instead of running at full brightness in a dark room all

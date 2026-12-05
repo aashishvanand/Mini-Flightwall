@@ -32,6 +32,7 @@ function rssiToPercent(rssi) {
 export default function Dashboard({ status }) {
   const [brightness, setBrightness] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Hydrate the slider from live status once, then let local drags win --
   // same "don't stomp on the user" rule as ConfigForm's one-shot hydration.
@@ -41,7 +42,11 @@ export default function Dashboard({ status }) {
 
   const commitBrightness = (_e, value) => {
     setSaving(true);
-    postConfig({ brightness: value }).finally(() => setSaving(false));
+    setSaveError('');
+    // Brightness only: the board leaves every other setting alone.
+    postConfig({ brightness: value })
+      .catch((e) => setSaveError(`Brightness not saved: ${e.message}`))
+      .finally(() => setSaving(false));
   };
 
   if (!status) {
@@ -56,8 +61,8 @@ export default function Dashboard({ status }) {
     <Stack spacing={2}>
       {status.usingDefaultAdminCreds && (
         <Alert severity="warning">
-          Still using the default admin/changeme credentials -- anyone on this network can flash new
-          firmware or reboot the board. Set ADMIN_USER/ADMIN_PASSWORD in secrets.h and reflash.
+          Still using the default admin/changeme credentials, so config changes, firmware updates, reboots and
+          web deploys are disabled. Set ADMIN_USER/ADMIN_PASSWORD in secrets.h and reflash over USB.
         </Alert>
       )}
 
@@ -71,6 +76,7 @@ export default function Dashboard({ status }) {
           max={255}
           onChange={(_e, v) => setBrightness(v)}
           onChangeCommitted={commitBrightness}
+          aria-label="Panel brightness"
           sx={{ flex: 1 }}
         />
         <Typography variant="body2" color="text.secondary" sx={{ width: 32, textAlign: 'right' }}>
@@ -78,6 +84,8 @@ export default function Dashboard({ status }) {
         </Typography>
         {saving && <SaveIcon fontSize="small" color="disabled" />}
       </Box>
+
+      {saveError && <Alert severity="error">{saveError}</Alert>}
 
       <Box
         sx={{

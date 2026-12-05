@@ -1,4 +1,26 @@
+
 # TODO
+
+## Review follow-ups (2026-12-04)
+
+Completed review items were removed on 2026-12-05 (firmware 1.4.0, the new admin UI and the workflow fixes are live). The roadmap sections below are feature work, not review fixes.
+
+### Security and reliability hardening
+
+- [ ] **Modularize and test the firmware.** Split the 1,768-line `.ino` into
+  config, networking, OTA, HTTP, display-state, and rendering modules. Add
+  host-side tests for version/UTC parsing, night-window logic, payload
+  validation, and layout math; pin Arduino core/library versions and compile
+  in CI.
+  **Partly done:** pure logic extracted to `logic.h` with 91 host-side checks (`make -C tests/firmware`); CI compiles with pinned core/library versions. Still open: splitting the `.ino` into networking/OTA/HTTP/rendering modules and layout-math tests.
+
+### n8n, deployment, and UI improvements
+
+- [ ] **Reuse the first FR24 response and fixture-test its parser.** The
+  workflow fetches the same feed twice per cycle; `Compare Routes` can use
+  the first response's route fields. Isolate the unofficial array-index
+  mapping behind a named parser with recorded examples.
+  **Partly done:** the second FR24 fetch is gone, `Compare Routes` reuses the position fetch (matched by icao24, then callsign). Still open: a named parser over the array indices with recorded fixtures (the Ulanzi Feeder repo's `tests/test_workflow_js.py` covers the Code nodes with synthetic rows only).
 
 ## Multi-panel-size support (matrix64/03_aircraft_display)
 
@@ -125,3 +147,46 @@ Proposed display, once a source exists:
   cheap to add.
 - **"Overhead now" cue** (OpenFlightWall alerts within ~3 km): e.g. a brief
   border flash on the panel when the shown aircraft is directly overhead.
+
+## Flight history and rare-aircraft alerts
+
+### Flight history
+
+Add a History tab to the admin console showing recently seen aircraft,
+routes, airlines, timestamps, daily/weekly counts, and the most-common
+airlines and aircraft types. Store sightings in a capped JSONL file on FATFS
+so the history survives reboots, and deduplicate by ICAO24 + flight so a
+30-second push does not cause a flash write every time. Add retention/size
+limits and make recording clearable from the UI.
+
+### Rare-aircraft alerts
+
+Highlight first-time registrations or aircraft types and configurable
+interesting types (for example A380 or 747). The panel can use a gold border
+or a longer display slot, while the History tab can show "first time seen"
+and rarity badges. Keep this opt-in and make sure emergency alerts take
+precedence over rarity highlighting.
+
+## Radar idle screen (n8n + matrix64/03_aircraft_display)
+
+When no aircraft is being featured, replace the clock with a live ADS-B radar
+scope instead of leaving the panel on the clock. Home sits at the center with
+range rings and compass directions; nearby aircraft appear as blips positioned
+by bearing and distance, with heading ticks and altitude/climb coloring. Show
+the nearest aircraft's callsign plus a small clock/contact-count readout.
+
+- **n8n:** send an array of nearby contacts with latitude, longitude, track,
+  distance from home, altitude, and flight/callsign. Reuse the merged
+  OpenSky/FR24 position data and the multi-aircraft playlist's array plumbing
+  rather than adding another data source.
+- **Firmware:** retain the contact list, render it when the featured-aircraft
+  view clears, and expire stale contacts. Return to the clock if the workflow
+  stops sending usable position data.
+- **Animation:** a rotating sweep line is cosmetic only; blips must reflect
+  actual ADS-B positions, not a simulated radar return.
+- **Readability:** keep the scope usable at 64x64, use shape as well as color
+  for aircraft state, and make sure the decorative sweep does not obscure
+  callsigns or blips. Decide whether a featured aircraft temporarily replaces
+  the radar or gets an inset/nearest-contact treatment.
+- **Optional follow-up:** alternate the radar with an aviation-weather
+  (METAR) idle screen; that needs a separate weather data source.

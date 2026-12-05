@@ -1,17 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 
 const SCREENSHOT_POLL_MS = 1000;
 
 // The bezel-framed live panel view -- polls /debug/screenshot.bmp, which is
 // a BMP dump of the exact frame the physical 64x64 panel is showing right
-// now, no camera needed.
+// now, no camera needed. The next frame is only requested once the previous
+// one has loaded (or failed), so a slow board never piles up requests, and
+// polling pauses while the tab is hidden.
 export default function Screen() {
-  const [src, setSrc] = useState('/debug/screenshot.bmp');
+  const [src, setSrc] = useState(null);
+  const timer = useRef(null);
 
   useEffect(() => {
-    const id = setInterval(() => setSrc(`/debug/screenshot.bmp?t=${Date.now()}`), SCREENSHOT_POLL_MS);
-    return () => clearInterval(id);
+    let stopped = false;
+    const next = () => {
+      if (stopped || document.hidden) return;
+      const url = `/debug/screenshot.bmp?t=${Date.now()}`;
+      const img = new Image();
+      img.onload = () => {
+        if (stopped) return;
+        setSrc(url);
+        timer.current = setTimeout(next, SCREENSHOT_POLL_MS);
+      };
+      img.onerror = () => {
+        if (!stopped) timer.current = setTimeout(next, SCREENSHOT_POLL_MS * 3);
+      };
+      img.src = url;
+    };
+    const onVisible = () => {
+      if (!document.hidden) {
+        clearTimeout(timer.current);
+        next();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    next();
+    return () => {
+      stopped = true;
+      clearTimeout(timer.current);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   return (
@@ -34,7 +63,7 @@ export default function Screen() {
           64x64 (PANEL_RES_X/Y in the firmware), so this is always a
           square regardless of viewport width. */}
       <Box sx={{ width: '100%', maxWidth: 480, aspectRatio: '1 / 1', position: 'relative' }}>
-        <Box
+        {src && <Box
           component="img"
           src={src}
           alt="live panel preview"
@@ -47,7 +76,7 @@ export default function Screen() {
             imageRendering: 'pixelated',
             display: 'block',
           }}
-        />
+        />}
       </Box>
     </Box>
   );

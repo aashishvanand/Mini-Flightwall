@@ -23,3 +23,15 @@ tools/*.sh
 # deployed with tools/deploy_web.py (never baked into the firmware image)
 matrix64/03_aircraft_display/web/node_modules/
 matrix64/03_aircraft_display/web/dist/
+
+# Signed OTA (README "Signed OTA"): the public key header is per-install, and
+# private keys never belong in the repo
+matrix64/**/ota_public_key.*
+*.pem
+
+# Host test binary (tests/firmware)
+tests/firmware/test_logic
+
+# Python bytecode
+__pycache__/
+*.pyc

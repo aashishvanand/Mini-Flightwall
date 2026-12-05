@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Alert from '@mui/material/Alert';
 import Autocomplete from '@mui/material/Autocomplete';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
-import Typography from '@mui/material/Typography';
 import { postConfig } from '../api.js';
 import { labelForZone, listTimeZones, offsetStringForZone } from '../timezones.js';
 
@@ -32,7 +32,9 @@ const EMPTY_FORM = {
 
 export default function ConfigForm({ status }) {
   const [form, setForm] = useState(EMPTY_FORM);
-  const [saveStatus, setSaveStatus] = useState('');
+  const [saveStatus, setSaveStatus] = useState(null); // { severity, text }
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [saving, setSaving] = useState(false);
   // Pre-fill the form from /api/status only once -- a periodic status
   // refresh must never stomp on what the user is mid-typing. Mirrors the
   // `formHydrated` flag in the previous plain-JS admin page.
@@ -46,7 +48,8 @@ export default function ConfigForm({ status }) {
       brightness: status.brightness,
       tzOverrideEnabled: status.tzOverrideEnabled,
       tzZone: null, // the board only stores a raw offset, not which zone it came from -- starts unselected
-      tzOffset: fmtOffset(status.tzOffsetSec),
+      // The offset actually in use (auto-resolved, manual or fallback).
+      tzOffset: fmtOffset(status.activeTzOffsetSec ?? status.tzOffsetSec),
       nightModeEnabled: status.nightModeEnabled,
       nightBrightness: status.nightBrightness,
       nightStart: status.nightStartHour,
@@ -73,7 +76,12 @@ export default function ConfigForm({ status }) {
 
   const save = (e) => {
     e.preventDefault();
-    setSaveStatus('saving...');
+    if (saving) return;
+    setSaving(true);
+    setFieldErrors({});
+    setSaveStatus({ severity: 'info', text: 'Saving...' });
+    // Every field, with explicit booleans -- the board applies only what's
+    // sent (PATCH semantics) and validates all of it before saving any.
     postConfig({
       hostname: form.hostname,
       brightness: form.brightness,
@@ -85,16 +93,35 @@ export default function ConfigForm({ status }) {
       nightEnd: form.nightEnd,
       ntpServer: form.ntpServer,
     })
-      .then((r) => setSaveStatus(r.ok ? 'saved' : `error (${r.status})`))
-      .catch(() => setSaveStatus('save failed'));
+      .then((r) =>
+        setSaveStatus({
+          severity: 'success',
+          text: r?.rebootRequired ? 'Saved. Reboot the board (System tab) to apply the hostname/timezone/NTP change.' : 'Saved.',
+        }),
+      )
+      .catch((err) => {
+        if (err.status === 422 && err.body?.errors) {
+          setFieldErrors(err.body.errors);
+          setSaveStatus({ severity: 'error', text: 'Nothing saved -- fix the highlighted fields.' });
+        } else {
+          setSaveStatus({ severity: 'error', text: `Not saved: ${err.message}` });
+        }
+      })
+      .finally(() => setSaving(false));
   };
+
+  // MUI helperText/error props for a field, preferring the board's message.
+  const fieldProps = (key, help) => ({
+    error: Boolean(fieldErrors[key]),
+    helperText: fieldErrors[key] || help,
+  });
 
   return (
     <Stack component="form" spacing={3} onSubmit={save} sx={{ maxWidth: 480 }}>
       <TextField
         label="Hostname"
         size="small"
-        helperText="reboot to apply"
+        {...fieldProps('hostname', 'reboot to apply; also <hostname>.local on the LAN')}
         value={form.hostname}
         onChange={set('hostname')}
       />
@@ -103,7 +130,7 @@ export default function ConfigForm({ status }) {
         type="number"
         size="small"
         inputProps={{ min: 1, max: 255 }}
-        helperText="1-255, live (also adjustable from the Dashboard tab)"
+        {...fieldProps('brightness', '1-255, live (also adjustable from the Dashboard tab)')}
         value={form.brightness}
         onChange={set('brightness')}
       />
@@ -138,6 +165,7 @@ export default function ConfigForm({ status }) {
           value={form.tzOffset}
           onChange={set('tzOffset')}
           disabled={!form.tzOverrideEnabled}
+          {...fieldProps('tzOffset', status?.tzSource ? `currently ${status.tzSource}` : undefined)}
         />
       </Stack>
 
@@ -145,7 +173,10 @@ export default function ConfigForm({ status }) {
         label="NTP server"
         size="small"
         placeholder="pool.ntp.org"
-        helperText="Hostname or bare IP, not a URL (e.g. pool.ntp.org or 192.168.1.1) -- time.nist.gov stays as a fixed fallback. Reboot to apply."
+        {...fieldProps(
+          'ntpServer',
+          'Hostname or bare IP, not a URL (e.g. pool.ntp.org or 192.168.1.1) -- time.nist.gov stays as a fixed fallback. Reboot to apply.',
+        )}
         value={form.ntpServer}
         onChange={set('ntpServer')}
       />
@@ -164,6 +195,7 @@ export default function ConfigForm({ status }) {
             value={form.nightBrightness}
             onChange={set('nightBrightness')}
             disabled={!form.nightModeEnabled}
+            {...fieldProps('nightBrightness')}
             sx={{ width: 100 }}
           />
           <TextField
@@ -174,6 +206,7 @@ export default function ConfigForm({ status }) {
             value={form.nightStart}
             onChange={set('nightStart')}
             disabled={!form.nightModeEnabled}
+            {...fieldProps('nightStart')}
             sx={{ width: 140 }}
           />
           <TextField
@@ -184,17 +217,18 @@ export default function ConfigForm({ status }) {
             value={form.nightEnd}
             onChange={set('nightEnd')}
             disabled={!form.nightModeEnabled}
+            {...fieldProps('nightEnd')}
             sx={{ width: 140 }}
           />
         </Stack>
       </Stack>
 
       <Stack direction="row" spacing={2} alignItems="center">
-        <Button type="submit" variant="contained">
+        <Button type="submit" variant="contained" disabled={saving}>
           Save
         </Button>
-        <Typography variant="caption">{saveStatus}</Typography>
       </Stack>
+      {saveStatus && <Alert severity={saveStatus.severity}>{saveStatus.text}</Alert>}
     </Stack>
   );
 }

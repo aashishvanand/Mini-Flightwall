@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned to the versions the firmware is built and tested with.
+  ESP32_CORE: "esp32:esp32@3.3.12"
+  FQBN: "esp32:esp32:esp32s3:FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,PSRAM=opi"
+  LIBS: >-
+    ArduinoJson@7.4.3
+    "ESP32 HUB75 LED MATRIX PANEL DMA Display@3.0.14"
+    "Adafruit GFX Library@1.12.6"
+    "Adafruit BusIO@1.17.4"
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Firmware logic (logic.h) on the host
+        run: make -C tests/firmware
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install "$ESP32_CORE" --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          eval arduino-cli lib install $LIBS
+      - name: Compile
+        run: |
+          cp matrix64/03_aircraft_display/secrets.h.example matrix64/03_aircraft_display/secrets.h
+          arduino-cli compile --fqbn "$FQBN" --warnings default matrix64/03_aircraft_display
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: matrix64/03_aircraft_display/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: matrix64/03_aircraft_display/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  n8n-template:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Template parses and carries no instance values
+        run: |
+          python3 - <<'PY'
+          import json
+          wf = json.load(open("n8n/matrix64_aircraft_workflow.json"))
+          cfg = next(n for n in wf["nodes"] if n["name"] == "Config (edit per location)")
+          values = {a["name"]: a["value"] for a in cfg["parameters"]["assignments"]["assignments"]}
+          assert values["HOME_LAT"] == 0 and values["HOME_LON"] == 0, values
+          assert values["MATRIX_IP"] == "YOUR_MATRIX_IP", values
+          print(f"{len(wf['nodes'])} nodes OK")
+          PY
