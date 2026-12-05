@@ -7,20 +7,11 @@ Completed review items were removed on 2026-12-05 (firmware 1.4.0, the new admin
 
 ### Security and reliability hardening
 
-- [ ] **Modularize and test the firmware.** Split the 1,768-line `.ino` into
-  config, networking, OTA, HTTP, display-state, and rendering modules. Add
-  host-side tests for version/UTC parsing, night-window logic, payload
-  validation, and layout math; pin Arduino core/library versions and compile
-  in CI.
-  **Partly done:** pure logic extracted to `logic.h` with 91 host-side checks (`make -C tests/firmware`); CI compiles with pinned core/library versions. Still open: splitting the `.ino` into networking/OTA/HTTP/rendering modules and layout-math tests.
-
-### n8n, deployment, and UI improvements
-
-- [ ] **Reuse the first FR24 response and fixture-test its parser.** The
-  workflow fetches the same feed twice per cycle; `Compare Routes` can use
-  the first response's route fields. Isolate the unofficial array-index
-  mapping behind a named parser with recorded examples.
-  **Partly done:** the second FR24 fetch is gone, `Compare Routes` reuses the position fetch (matched by icao24, then callsign). Still open: a named parser over the array indices with recorded fixtures (the Ulanzi Feeder repo's `tests/test_workflow_js.py` covers the Code nodes with synthetic rows only).
+- [ ] **Host tests for the layout math.** The sketch is split into tabs
+  (boot, connectivity, display_api, ota, status_api, web_console, server,
+  render) with pure logic in `logic.h` (91 host checks) and a pinned CI
+  compile. Still open: move the render tab's width/scroll/route-row math into
+  `logic.h` and test it; it is currently mixed into the canvas drawing.
 
 ## Multi-panel-size support (matrix64/03_aircraft_display)
 

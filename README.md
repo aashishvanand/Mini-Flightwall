@@ -108,6 +108,8 @@ Double-check board-specific settings (exact partition scheme, PSRAM mode) agains
 1. **Panel bring-up test** (not included here): run Waveshare's own stock examples (`01_SimpleTestShapes` / `07_Pixel_Mapping_Test`) with `PANEL_RES_Y` changed to 64, to confirm the panel lights up correctly before writing any custom code. An earlier bring-up sketch of our own (`matrix64/02_http_display` -- WiFi + a bare HTTP endpoint, validating networking and the double-buffer/flip drawing pattern) has since been removed now that the production firmware is working end-to-end; those config decisions (panel driver, GPIO wiring, buffer-flip timing) are documented inline in `03_aircraft_display.ino` instead.
 2. **Aircraft Overhead Display** — `matrix64/03_aircraft_display`: the production firmware — renders the aircraft layout from each n8n push (airline logo included inline), and falls back to an NTP clock when idle. Also serves `/debug/screenshot.bmp` so you can see exactly what's on the panel from a browser, no camera needed.
 
+   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. New globals go in the main tab.
+
 For each sketch:
 
 ```bash

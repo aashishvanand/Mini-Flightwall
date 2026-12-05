@@ -1,0 +1,105 @@
+// /api/log, /api/wifi/scan and /api/status.
+//
+// One tab of the 03_aircraft_display sketch: the Arduino build joins every
+// .ino in this folder after 03_aircraft_display.ino, which holds all includes
+// and globals. Pure logic lives in logic.h (host-tested in tests/firmware/).
+
+// GET /api/log -- the consoleLog ring buffer's contents (plain text, tail
+// end is most recent).
+void handleLog() {
+  addSecurityHeaders();
+  server.send(200, "text/plain", consoleLog.getTail());
+}
+
+// GET /api/wifi/scan -- JSON array of nearby SSIDs. WiFi.scanNetworks()
+// blocks for ~1-2s, which will visibly stall the panel's scroll animation
+// for that long (loop() can't run while this handler is blocked) -- an
+// acceptable tradeoff for an admin action you trigger manually and
+// infrequently, not something to run on a timer. Gated like /api/config and
+// /api/reboot: unlike /api/display or /api/clear (worst case, a wrong
+// flight number shows), an unauthenticated version of this is a free,
+// repeatable panel-stalling DoS for anyone on the LAN.
+void handleWifiScan() {
+  addSecurityHeaders();
+  if (!requireAuth(false)) return;
+  int n = WiFi.scanNetworks();
+  if (n < 0) {
+    server.send(503, "application/json", "{\"error\":\"scan failed\"}");
+    return;
+  }
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  for (int i = 0; i < n; i++) {
+    JsonObject net = arr.add<JsonObject>();
+    net["ssid"] = WiFi.SSID(i);
+    net["bssid"] = WiFi.BSSIDstr(i); // mesh/repeater networks repeat the SSID
+    net["channel"] = WiFi.channel(i);
+    net["rssi"] = WiFi.RSSI(i);
+    net["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+  }
+  WiFi.scanDelete();
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+// GET /api/status -- JSON status snapshot, polled by the admin page's JS to
+// keep the numbers live without a full page reload.
+// For JSON: CP437 glyph bytes (>= 0x80) aren't valid UTF-8.
+String asciiOnly(const String &s) {
+  String out = s;
+  for (size_t i = 0; i < out.length(); i++)
+    if ((uint8_t)out[i] >= 0x80) out.setCharAt(i, '?');
+  return out;
+}
+
+void handleStatus() {
+  addSecurityHeaders();
+  JsonDocument doc;
+  doc["firmwareVersion"] = FIRMWARE_VERSION;
+  doc["uptimeSec"] = millis() / 1000;
+  doc["secondsSinceLastPush"] = lastDisplayPush == 0 ? -1 : (long)((millis() - lastDisplayPush) / 1000);
+  doc["freeHeapKB"] = ESP.getFreeHeap() / 1024;
+  doc["freePsramKB"] = ESP.getFreePsram() / 1024;
+  doc["wifiSsid"] = WiFi.SSID();
+  doc["rssi"] = WiFi.RSSI();
+  doc["ip"] = WiFi.localIP().toString();
+  doc["mac"] = WiFi.macAddress();
+  doc["iconShown"] = hasIcon;
+  doc["brightness"] = cfgBrightness;
+  doc["hostname"] = cfgHostname;
+  doc["timezone"] = cfgTzOverrideEnabled ? "manual override" : "auto (IP-geolocation, refreshed daily)";
+  doc["tzSource"] = tzSource;               // manual / auto / fallback
+  doc["activeTzOffsetSec"] = activeTzOffsetSec;
+  doc["mdns"] = cfgHostname + ".local";
+  doc["fatMounted"] = fatMounted;
+  doc["signedOta"] = (bool)OTA_SIGNED;
+  doc["imagePendingVerify"] = imagePendingVerify;
+  // Raw config values (as opposed to the display-formatted "timezone" field
+  // above) -- the admin console's Config tab uses these to pre-fill its
+  // form on load (see ConfigForm.jsx's one-shot hydration).
+  doc["tzOverrideEnabled"] = cfgTzOverrideEnabled;
+  // The offset actually in use, so the Config form pre-fills with it (up to
+  // 1.3.x this was the compiled-in fallback whenever auto mode was on).
+  doc["tzOffsetSec"] = cfgTzOverrideEnabled ? cfgTzOverrideOffsetSec : activeTzOffsetSec;
+  doc["nightModeEnabled"] = cfgNightModeEnabled;
+  doc["nightBrightness"] = cfgNightBrightness;
+  doc["nightStartHour"] = cfgNightStartHour;
+  doc["nightEndHour"] = cfgNightEndHour;
+  doc["ntpServer"] = cfgNtpServer;
+  // Surfaced in the admin console so the default-credentials warning isn't
+  // serial-log-only (see setupServer()'s boot-time log line) -- most people
+  // never look at USB serial once a board is deployed, so that log line
+  // alone is easy to miss forever.
+  doc["usingDefaultAdminCreds"] = usingDefaultCreds();
+  // The climb/descend glyphs are raw control bytes (0x1E/0x1F) -- mapped
+  // back to ASCII here so the admin console doesn't render them as boxes.
+  String nowShowing = lineFlightAlt;
+  nowShowing.replace(String(GLYPH_CLIMB), "^");
+  nowShowing.replace(String(GLYPH_DESCEND), "v");
+  doc["nowShowing"] = nowShowing.length() ? asciiOnly(nowShowing) : "(clock)";
+  doc["route"] = lineIata.length() ? asciiOnly(lineIata) : "";
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
