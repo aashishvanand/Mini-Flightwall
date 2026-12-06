@@ -1,10 +1,12 @@
 // Pure, hardware-free logic for 03_aircraft_display: parsing, validation,
-// the night window, text conversion and config updates. No Arduino headers,
-// so tests/firmware/ compiles and tests it on the host with plain g++; the
-// .ino wraps these with its Arduino String / WebServer plumbing.
+// the night window, layout math, text conversion and config updates. No
+// Arduino headers, so tests/firmware/ compiles and tests it on the host with
+// plain g++; the .ino wraps these with its Arduino String / WebServer plumbing.
 #pragma once
 
 #include <cctype>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -122,6 +124,296 @@ inline bool parseIntInRange(const char *v, long lo, long hi, long *out) {
   return true;
 }
 
+// ---- Payload fields ---------------------------------------------------------
+
+// Transponder codes that mean trouble: 7500 unlawful interference, 7600 radio
+// failure, 7700 general emergency. Exact 4-character match only.
+inline bool isEmergencySquawk(const char *s) {
+  if (!s || strlen(s) != 4) return false;
+  return strcmp(s, "7500") == 0 || strcmp(s, "7600") == 0 || strcmp(s, "7700") == 0;
+}
+
+// The payload's etaMin as city-row text: "~45m", "~1h 23m", "~2h". Under a
+// minute still reads "~1m" (it's an estimate, never "now"). Negative = no ETA
+// = "".
+inline std::string formatEta(long minutes) {
+  if (minutes < 0) return "";
+  if (minutes < 1) minutes = 1;
+  char buf[24];
+  long h = minutes / 60, m = minutes % 60;
+  if (h == 0) snprintf(buf, sizeof(buf), "~%ldm", m);
+  else if (m == 0) snprintf(buf, sizeof(buf), "~%ldh", h);
+  else snprintf(buf, sizeof(buf), "~%ldh %02ldm", h, m);
+  return buf;
+}
+
+// "Overhead now" cue: each aircraft blinks the border once per overhead pass.
+// `cued` carries over between pushes for an aircraft that is still overhead
+// (so neither the 30s re-push nor the playlist coming back round to it
+// re-blinks), and resets once it's no longer overhead.
+inline bool carryOverheadCued(bool wasListed, bool wasOverhead, bool wasCued, bool overheadNow) {
+  return overheadNow && wasListed && wasOverhead && wasCued;
+}
+
+// The blink itself: OVERHEAD_BLINKS times on for OVERHEAD_BLINK_MS, off for
+// the same, then done (elapsed is ms since the cue started).
+constexpr unsigned long OVERHEAD_BLINK_MS = 250;
+constexpr int OVERHEAD_BLINKS = 3;
+inline bool overheadBorderOn(unsigned long elapsedMs) {
+  if (elapsedMs >= 2 * OVERHEAD_BLINK_MS * OVERHEAD_BLINKS) return false;
+  return (elapsedMs / OVERHEAD_BLINK_MS) % 2 == 0;
+}
+
+// ---- Playlist -----------------------------------------------------------------
+// A push can carry several aircraft ({"aircraft": [...]}); the panel shows one
+// at a time and moves to the next every slot. Entries are identified by the
+// payload's id (icao24), falling back to the flight text.
+
+// Which entry to show after a new list arrives: an emergency squawk first
+// (it holds the panel, see playlistHolding()); else the aircraft already on
+// screen, so the 30s re-push doesn't restart the rotation; else the first.
+// -1 for an empty list.
+inline int playlistIndexAfterPush(const std::vector<std::string> &ids, const std::vector<bool> &emergency,
+                                  const std::string &showingId) {
+  if (ids.empty()) return -1;
+  for (size_t i = 0; i < emergency.size() && i < ids.size(); i++)
+    if (emergency[i]) return (int)i;
+  if (!showingId.empty())
+    for (size_t i = 0; i < ids.size(); i++)
+      if (ids[i] == showingId) return (int)i;
+  return 0;
+}
+
+// An emergency entry pins the panel to itself: no rotation while one is listed.
+inline bool playlistHolding(const std::vector<bool> &emergency) {
+  for (bool e : emergency)
+    if (e) return true;
+  return false;
+}
+
+// Time to move on: more than one entry, not holding, and the slot is used up.
+inline bool playlistShouldAdvance(unsigned long shownMs, unsigned long slotMs, size_t count, bool holding) {
+  return count > 1 && !holding && shownMs >= slotMs;
+}
+
+inline int playlistNextIndex(int current, size_t count) {
+  if (count == 0) return -1;
+  return (current + 1) % (int)count;
+}
+
+// ---- Flight history -----------------------------------------------------------
+// One sighting per aircraft per pass, appended as a JSON line to FATFS.
+
+// At most maxBytes of UTF-8, cut on a character boundary (never mid-sequence).
+inline std::string utf8Truncate(const char *s, size_t maxBytes) {
+  if (!s) return "";
+  size_t n = strlen(s);
+  if (n <= maxBytes) return s;
+  size_t cut = maxBytes;
+  while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;  // s[cut] is a continuation byte
+  return std::string(s, cut);
+}
+
+// A JSON string literal (with the quotes). Escapes ", \ and control bytes;
+// other bytes (UTF-8) pass through.
+inline std::string jsonString(const std::string &s) {
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    if (c == '"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else if (c == '\n') out += "\\n";
+    else if (c < 0x20 || c == 0x7F) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "\\u%04x", c);
+      out += buf;
+    } else out += (char)c;
+  }
+  return out + "\"";
+}
+
+struct Sighting {
+  long long t = 0;  // unix seconds
+  std::string id, flight, airline, origin, dest, type, reg;
+  bool newType = false, newReg = false;  // first sighting ever of this type / registration
+};
+
+// {"t":...,"id":"...","f":"SQ12","al":"...","o":"SIN","d":"KUL","ty":"A388","r":"9V-SKA"}
+// plus "nt":1 / "nr":1 for a first-ever type / registration. Empty fields are
+// left out to keep lines short.
+inline std::string sightingJsonLine(const Sighting &s) {
+  std::string out = "{\"t\":" + std::to_string(s.t);
+  auto add = [&](const char *key, const std::string &v) {
+    if (!v.empty()) out += std::string(",\"") + key + "\":" + jsonString(v);
+  };
+  add("id", s.id);
+  add("f", s.flight);
+  add("al", s.airline);
+  add("o", s.origin);
+  add("d", s.dest);
+  add("ty", s.type);
+  add("r", s.reg);
+  if (s.newType) out += ",\"nt\":1";
+  if (s.newReg) out += ",\"nr\":1";
+  return out + "}";
+}
+
+// Remembers when each aircraft (id + flight) was last recorded; a sighting
+// is new if that was more than windowSec ago, or never. Keeps the most
+// recent `capacity` keys (the playlist holds 6, so 64 is plenty).
+class SightingDedupe {
+ public:
+  SightingDedupe(size_t capacity, long long windowSec) : cap_(capacity), window_(windowSec) {}
+
+  // True (and remembers it) if this sighting should be recorded.
+  bool shouldRecord(const std::string &key, long long now) {
+    for (auto &e : seen_) {
+      if (e.first == key) {
+        if (now - e.second < window_) return false;
+        e.second = now;
+        return true;
+      }
+    }
+    remember(key, now);
+    return true;
+  }
+
+  // Seeds from history already on flash (after a reboot) without recording.
+  void remember(const std::string &key, long long t) {
+    for (auto &e : seen_)
+      if (e.first == key) { if (t > e.second) e.second = t; return; }
+    if (seen_.size() >= cap_) {
+      size_t oldest = 0;
+      for (size_t i = 1; i < seen_.size(); i++)
+        if (seen_[i].second < seen_[oldest].second) oldest = i;
+      seen_.erase(seen_.begin() + oldest);
+    }
+    seen_.emplace_back(key, t);
+  }
+
+  void clear() { seen_.clear(); }
+  size_t size() const { return seen_.size(); }
+
+ private:
+  size_t cap_;
+  long long window_;
+  std::vector<std::pair<std::string, long long>> seen_;
+};
+
+// ---- Rare-aircraft alerts -------------------------------------------------------
+
+// The watch list: ICAO type designators (A388, B748, C5M), 2-4 letters/digits
+// each, separated by commas and/or spaces, up to RARE_MAX_TYPES. Normalized
+// to upper case, duplicates dropped, joined with ",". Empty is valid (no
+// watched types). False on a bad code or too many.
+constexpr size_t RARE_MAX_TYPES = 16;
+inline bool normalizeTypeList(const char *in, std::string *out) {
+  std::vector<std::string> codes;
+  std::string cur;
+  auto flush = [&]() -> bool {
+    if (cur.empty()) return true;
+    if (cur.size() < 2 || cur.size() > 4) return false;
+    bool dup = false;
+    for (auto &c : codes) dup = dup || c == cur;
+    if (!dup) codes.push_back(cur);
+    cur.clear();
+    return codes.size() <= RARE_MAX_TYPES;
+  };
+  for (const char *p = in ? in : ""; *p; p++) {
+    char c = *p;
+    if (c == ',' || c == ' ' || c == '\t') {
+      if (!flush()) return false;
+    } else if (isalnum((unsigned char)c)) {
+      cur += (char)toupper((unsigned char)c);
+    } else {
+      return false;
+    }
+  }
+  if (!flush()) return false;
+  std::string joined;
+  for (size_t i = 0; i < codes.size(); i++) joined += (i ? "," : "") + codes[i];
+  *out = joined;
+  return true;
+}
+
+// `type` (case-insensitive) is one of the normalized list's codes.
+inline bool typeInList(const std::string &list, const char *type) {
+  if (!type || !*type) return false;
+  std::string t;
+  for (const char *p = type; *p; p++) t += (char)toupper((unsigned char)*p);
+  size_t start = 0;
+  while (start <= list.size()) {
+    size_t comma = list.find(',', start);
+    if (comma == std::string::npos) comma = list.size();
+    if (list.compare(start, comma - start, t) == 0 && comma - start == t.size()) return true;
+    start = comma + 1;
+  }
+  return false;
+}
+
+struct RareConfig {
+  bool enabled = false;      // the whole feature is opt-in
+  std::string types;         // normalized watch list
+  bool firstType = true;     // a type never seen before
+  bool firstReg = false;     // a registration never seen before (noisy at first: they're all new)
+};
+
+// Should this aircraft be highlighted? newType/newReg: this is the first
+// sighting ever of its type/registration (kept for the whole pass).
+inline bool isRare(const RareConfig &c, const char *type, bool newType, bool newReg) {
+  if (!c.enabled) return false;
+  return typeInList(c.types, type) || (c.firstType && newType) || (c.firstReg && newReg);
+}
+
+// A rare aircraft gets a double playlist slot.
+inline unsigned long playlistSlotMs(unsigned long baseMs, bool rare) { return rare ? 2 * baseMs : baseMs; }
+
+// The gold border: rare, and not an emergency (emergencies win; the overhead
+// blink is drawn on top of either).
+inline bool showRareBorder(bool rare, bool emergency) { return rare && !emergency; }
+
+// FNV-1a over the upper-cased text: how the seen-type/registration sets store
+// values (4 bytes each on flash).
+inline uint32_t seenHash(const char *s) {
+  uint32_t h = 0x811c9dc5u;
+  for (const char *p = s ? s : ""; *p; p++) {
+    h ^= (uint8_t)toupper((unsigned char)*p);
+    h *= 0x01000193u;
+  }
+  return h;
+}
+
+// Every type (or registration) ever seen, as sorted hashes. A collision can
+// only hide a "first" (never invent one): ~1% odds across 10,000 registrations.
+class SeenSet {
+ public:
+  bool contains(uint32_t h) const {
+    size_t lo = 0, hi = v_.size();
+    while (lo < hi) {
+      size_t mid = (lo + hi) / 2;
+      if (v_[mid] < h) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < v_.size() && v_[lo] == h;
+  }
+  // True if it was new.
+  bool insert(uint32_t h) {
+    size_t lo = 0, hi = v_.size();
+    while (lo < hi) {
+      size_t mid = (lo + hi) / 2;
+      if (v_[mid] < h) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < v_.size() && v_[lo] == h) return false;
+    v_.insert(v_.begin() + lo, h);
+    return true;
+  }
+  void clear() { v_.clear(); }
+  size_t size() const { return v_.size(); }
+
+ private:
+  std::vector<uint32_t> v_;
+};
+
 // ---- Night window ---------------------------------------------------------
 
 // start > end spans midnight (23 -> 6); start == end is never night.
@@ -129,6 +421,286 @@ inline bool isNightHour(int hour, int start, int end) {
   if (start == end) return false;
   if (start < end) return hour >= start && hour < end;
   return hour >= start || hour < end;
+}
+
+// ---- Layout math ----------------------------------------------------------
+// The render tab's geometry, without the canvas: Adafruit GFX's built-in
+// font at size 1 is 6px per glyph (5 inked columns + 1 spacing), 8px tall.
+
+constexpr int GLYPH_W = 6;
+
+inline int textWidthPx(size_t chars) { return (int)chars * GLYPH_W; }
+
+// Fits statically in `availWidth`, or has to scroll.
+inline bool needsScroll(size_t chars, int availWidth) { return textWidthPx(chars) > availWidth; }
+
+// One scroll tick: move left 1px; once the text has fully left the area
+// (x < -width), restart at `restartX` (the right edge of that area).
+inline int nextScrollX(int x, size_t chars, int restartX) {
+  x--;
+  return x < -textWidthPx(chars) ? restartX : x;
+}
+
+// Route row: origin flush left (1px margin), destination flush right, and a
+// track between them with a 5px marker at `progress` (0..1; negative =
+// unknown, marker centered). `fits` is false when the codes leave no room
+// for a usable track; the row then falls back to plain "SIN>KUL" text.
+struct RouteLayout {
+  bool fits;
+  int originX, destX;
+  int trackStart, trackEnd;  // inclusive
+  int markerX;               // left edge of the marker glyph
+};
+
+constexpr int ROUTE_MARKER_W = 5;  // the marker glyph's inked columns
+
+inline RouteLayout routeLayout(size_t originChars, size_t destChars, int panelW, float progress) {
+  RouteLayout l{};
+  l.originX = 1;
+  l.destX = panelW - textWidthPx(destChars);       // last inked column lands on panelW-2
+  l.trackStart = 1 + textWidthPx(originChars) + 1;  // one blank column past the glyph cell's own spacing
+  l.trackEnd = l.destX - 2;
+  int trackLen = l.trackEnd - l.trackStart + 1;
+  l.fits = originChars > 0 && destChars > 0 && trackLen >= ROUTE_MARKER_W + 4;
+  float p = progress >= 0 ? (progress > 1 ? 1.0f : progress) : 0.5f;
+  l.markerX = l.trackStart + (int)(p * (trackLen - ROUTE_MARKER_W) + 0.5f);
+  return l;
+}
+
+enum class TrackPixel { None, Flown, Ahead };
+
+// What to draw at column x of the track: nothing next to the marker (1px
+// breathing room each side), solid "flown" before it when progress is known,
+// otherwise dotted "ahead" on every other column.
+inline TrackPixel routeTrackPixel(const RouteLayout &l, int x, bool hasProgress) {
+  if (x < l.trackStart || x > l.trackEnd) return TrackPixel::None;
+  if (x >= l.markerX - 1 && x <= l.markerX + ROUTE_MARKER_W) return TrackPixel::None;
+  if (hasProgress && x < l.markerX) return TrackPixel::Flown;
+  return (x - l.trackStart) % 2 == 0 ? TrackPixel::Ahead : TrackPixel::None;
+}
+
+// ---- Panels -------------------------------------------------------------------
+// The Waveshare RGB-Matrix-Px family comes in four resolutions; pixel pitch,
+// GOB and flexible PCBs don't change anything the firmware sees. The panel
+// is picked on the Config tab (applies on reboot); see layoutFor() for what
+// goes where on each.
+
+enum class PanelSize : int { P64x64 = 0, P64x32 = 1, P80x40 = 2, P96x48 = 3 };
+
+struct PanelSpec {
+  PanelSize size;
+  const char *name;  // as stored in NVS and sent by the Config tab
+  int w, h;
+};
+
+inline const PanelSpec *panelSpecs(size_t *count) {
+  static const PanelSpec specs[] = {
+      {PanelSize::P64x64, "64x64", 64, 64},  // 2mm / 2.5mm / 3mm, and the 3mm flexible: 1/32 scan
+      {PanelSize::P64x32, "64x32", 64, 32},  // 2.5mm / 3mm / 4mm / 5mm: 1/16 scan
+      {PanelSize::P80x40, "80x40", 80, 40},  // 4mm: 1/20 scan
+      {PanelSize::P96x48, "96x48", 96, 48},  // 2.5mm flexible: 1/24 scan
+  };
+  *count = sizeof(specs) / sizeof(specs[0]);
+  return specs;
+}
+
+inline const PanelSpec &panelSpec(PanelSize s) {
+  size_t n;
+  const PanelSpec *specs = panelSpecs(&n);
+  for (size_t i = 0; i < n; i++)
+    if (specs[i].size == s) return specs[i];
+  return specs[0];
+}
+
+inline bool parsePanelSize(const char *name, PanelSize *out) {
+  size_t n;
+  const PanelSpec *specs = panelSpecs(&n);
+  for (size_t i = 0; i < n; i++) {
+    if (name && strcmp(name, specs[i].name) == 0) {
+      *out = specs[i].size;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The E address line: needed whenever a panel scans more than 16 row pairs
+// (1/20, 1/24, 1/32). 64x32 panels are 1/16 scan and leave it unconnected.
+inline bool panelNeedsE(PanelSize s) { return panelSpec(s).h > 32; }
+
+// Column ("shift") driver chips, as named on the Config tab. "auto" uses the
+// panel's default: FM6126A on 64x64 (what this project's own panel needs),
+// plain shift registers on the rest (Waveshare's own examples).
+enum class PanelDriver : int { Auto = 0, ShiftReg = 1, FM6126A = 2 };
+inline bool parsePanelDriver(const char *s, PanelDriver *out) {
+  if (!s) return false;
+  if (strcmp(s, "auto") == 0) { *out = PanelDriver::Auto; return true; }
+  if (strcmp(s, "shiftreg") == 0) { *out = PanelDriver::ShiftReg; return true; }
+  if (strcmp(s, "fm6126a") == 0) { *out = PanelDriver::FM6126A; return true; }
+  return false;
+}
+inline PanelDriver resolvePanelDriver(PanelDriver d, PanelSize s) {
+  if (d != PanelDriver::Auto) return d;
+  return s == PanelSize::P64x64 ? PanelDriver::FM6126A : PanelDriver::ShiftReg;
+}
+
+// Row-address ("line") decoder: the usual 74HC138-style, or the SM5368 that
+// newer (V2) Waveshare panels such as the 96x48 flexible use.
+enum class PanelDecoder : int { Standard = 0, SM5368 = 1 };
+inline bool parsePanelDecoder(const char *s, PanelDecoder *out) {
+  if (!s) return false;
+  if (strcmp(s, "standard") == 0) { *out = PanelDecoder::Standard; return true; }
+  if (strcmp(s, "sm5368") == 0) { *out = PanelDecoder::SM5368; return true; }
+  return false;
+}
+inline const char *panelDriverName(PanelDriver d) {
+  return d == PanelDriver::ShiftReg ? "shiftreg" : d == PanelDriver::FM6126A ? "fm6126a" : "auto";
+}
+inline const char *panelDecoderName(PanelDecoder d) { return d == PanelDecoder::SM5368 ? "sm5368" : "standard"; }
+
+// ---- Layouts ------------------------------------------------------------------
+// Every row is size-1 text (6x8 px). A row scrolls within its region
+// [regionX, regionX + regionW) when the text is wider than `avail`, and sits
+// still at regionX + staticX otherwise; avail 0 = always scroll (the city row).
+
+struct TextRow {
+  bool show = false;
+  int y = 0;
+  int regionX = 0, regionW = 0;
+  int staticX = 0, avail = 0;
+};
+
+struct Layout {
+  int w = 0, h = 0;
+  TextRow airline, flightAlt, make, model, tail, city;
+  int routeY = -1;                    // the route row (always the full width)
+  int iconSize = 0, iconX = 0, iconY = 0;  // 24 = as sent; 16 = scaled down
+  bool modelWithTail = false;         // the model row shows "A359 9V-SHM"; no tail row
+  bool airlineInCity = false;         // the airline name leads the city row; no airline row
+  int clockTimeY = 0, clockDateY = 0; // idle clock: size-2 time, size-1 date
+};
+
+inline TextRow fullRow(int y, int w) {
+  TextRow r;
+  r.show = true;
+  r.y = y;
+  r.regionX = 0;
+  r.regionW = w;
+  r.staticX = 1;     // 1px margin each side
+  r.avail = w - 2;
+  return r;
+}
+
+// Beside the logo: clipped to its own column so a scrolling name never runs
+// over the logo.
+inline TextRow columnRow(int y, int x, int w) {
+  TextRow r;
+  r.show = true;
+  r.y = y;
+  r.regionX = x;
+  r.regionW = w - x - 1;
+  r.staticX = 0;
+  r.avail = r.regionW;
+  return r;
+}
+
+inline Layout layoutFor(PanelSize s) {
+  Layout l;
+  const PanelSpec &p = panelSpec(s);
+  l.w = p.w;
+  l.h = p.h;
+  switch (s) {
+    case PanelSize::P64x64:
+    default:
+      // The original layout: five sections, 2px gaps.
+      //  y 0 airline | y 10 flight/alt | y 20-43 logo + make/type/reg | y 46 route | y 56 cities
+      l.airline = fullRow(0, l.w);
+      l.flightAlt = fullRow(10, l.w);
+      l.iconSize = 24; l.iconX = 0; l.iconY = 20;
+      l.make = columnRow(20, 26, l.w);
+      l.model = columnRow(28, 26, l.w);
+      l.tail = columnRow(36, 26, l.w);
+      l.routeY = 46;
+      l.city = fullRow(56, l.w);
+      l.clockTimeY = 24; l.clockDateY = 44;
+      break;
+    case PanelSize::P64x32:
+      // Four rows, no gaps:
+      //  y 0-15 16px logo + flight/alt, type+reg | y 16 route | y 24 airline, cities, ETA
+      l.iconSize = 16; l.iconX = 0; l.iconY = 0;
+      l.flightAlt = columnRow(0, 18, l.w);
+      l.model = columnRow(8, 18, l.w);
+      l.modelWithTail = true;
+      l.routeY = 16;
+      l.city = fullRow(24, l.w);
+      l.airlineInCity = true;
+      l.clockTimeY = 3; l.clockDateY = 22;
+      break;
+    case PanelSize::P80x40:
+      // Five rows, no gaps:
+      //  y 0-15 16px logo + flight/alt, type+reg | y 16 airline | y 24 route | y 32 cities
+      l.iconSize = 16; l.iconX = 0; l.iconY = 0;
+      l.flightAlt = columnRow(0, 18, l.w);
+      l.model = columnRow(8, 18, l.w);
+      l.modelWithTail = true;
+      l.airline = fullRow(16, l.w);
+      l.routeY = 24;
+      l.city = fullRow(32, l.w);
+      l.clockTimeY = 6; l.clockDateY = 26;
+      break;
+    case PanelSize::P96x48:
+      // Six rows, no gaps:
+      //  y 0 airline | y 8 flight/alt | y 16-31 16px logo + make, type+reg | y 32 route | y 40 cities
+      l.airline = fullRow(0, l.w);
+      l.flightAlt = fullRow(8, l.w);
+      l.iconSize = 16; l.iconX = 0; l.iconY = 16;
+      l.make = columnRow(16, 18, l.w);
+      l.model = columnRow(24, 18, l.w);
+      l.modelWithTail = true;
+      l.routeY = 32;
+      l.city = fullRow(40, l.w);
+      l.clockTimeY = 10; l.clockDateY = 32;
+      break;
+  }
+  l.city.avail = 0;  // the city row always scrolls
+  return l;
+}
+
+// 24x24 -> 16x16 logo (the push only carries the 24px one): each 3x3 block of
+// source pixels becomes 2x2, every output pixel a 4-2-2-1 weighted average of
+// the source pixels it overlaps (area averaging at 2/3 scale). Native-endian
+// RGB565 in and out.
+inline void downscaleIcon24to16(const uint16_t *src, uint16_t *dst) {
+  auto px = [&](int x, int y) { return src[y * 24 + x]; };
+  for (int by = 0; by < 8; by++) {
+    for (int bx = 0; bx < 8; bx++) {
+      for (int oy = 0; oy < 2; oy++) {
+        for (int ox = 0; ox < 2; ox++) {
+          // Output pixel (ox, oy) of this block covers source pixels
+          // corner (weight 4), two edges (2 each) and the centre (1).
+          int cx = bx * 3 + (ox ? 2 : 0), cy = by * 3 + (oy ? 2 : 0);
+          int ex = bx * 3 + 1, ey = by * 3 + 1;
+          const uint16_t samples[4] = {px(cx, cy), px(ex, cy), px(cx, ey), px(ex, ey)};
+          const int weights[4] = {4, 2, 2, 1};
+          int r = 0, g = 0, b = 0;
+          for (int i = 0; i < 4; i++) {
+            r += ((samples[i] >> 11) & 0x1F) * weights[i];
+            g += ((samples[i] >> 5) & 0x3F) * weights[i];
+            b += (samples[i] & 0x1F) * weights[i];
+          }
+          r = (r + 4) / 9; g = (g + 4) / 9; b = (b + 4) / 9;
+          dst[(by * 2 + oy) * 16 + bx * 2 + ox] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+      }
+    }
+  }
+}
+
+// "A" + "B" with a separator, either side may be empty.
+inline std::string joinText(const std::string &a, const std::string &b, const char *sep) {
+  if (a.empty()) return b;
+  if (b.empty()) return a;
+  return a + sep + b;
 }
 
 // ---- Web upload paths -----------------------------------------------------
@@ -220,6 +792,13 @@ struct ConfigState {
   int nightStart = 23;
   int nightEnd = 6;
   std::string ntpServer;
+  RareConfig rare;
+  // The panel (all apply on reboot).
+  PanelSize panel = PanelSize::P64x64;
+  PanelDriver panelDriver = PanelDriver::Auto;
+  PanelDecoder panelDecoder = PanelDecoder::Standard;
+  bool panelSwapRB = false;    // red and blue swapped (some V2 panels)
+  bool panelClkPhase = false;  // clock sampling edge; flip if the image is off by a pixel
 };
 
 struct ConfigResult {
@@ -295,6 +874,31 @@ inline ConfigResult applyConfigUpdate(const ArgLookup &arg, const ConfigState &c
     if (!isPlausibleNtpServer(v.c_str())) err("ntpServer", "hostname or IP, not a URL");
     else if (v != current.ntpServer) { next.ntpServer = v; r.rebootRequired = true; }
   }
+
+  boolField("rareEnabled", &next.rare.enabled);
+  if (arg("rareTypes", &v)) {
+    std::string list;
+    if (!normalizeTypeList(v.c_str(), &list)) err("rareTypes", "up to 16 ICAO type codes (2-4 letters/digits), comma-separated");
+    else next.rare.types = list;
+  }
+  boolField("rareFirstType", &next.rare.firstType);
+  boolField("rareFirstReg", &next.rare.firstReg);
+
+  if (arg("panel", &v)) {
+    if (!parsePanelSize(v.c_str(), &next.panel)) err("panel", "one of 64x64, 64x32, 80x40, 96x48");
+  }
+  if (arg("panelDriver", &v)) {
+    if (!parsePanelDriver(v.c_str(), &next.panelDriver)) err("panelDriver", "auto, shiftreg or fm6126a");
+  }
+  if (arg("panelDecoder", &v)) {
+    if (!parsePanelDecoder(v.c_str(), &next.panelDecoder)) err("panelDecoder", "standard or sm5368");
+  }
+  boolField("panelSwapRB", &next.panelSwapRB);
+  boolField("panelClkPhase", &next.panelClkPhase);
+  if (next.panel != current.panel || next.panelDriver != current.panelDriver ||
+      next.panelDecoder != current.panelDecoder || next.panelSwapRB != current.panelSwapRB ||
+      next.panelClkPhase != current.panelClkPhase)
+    r.rebootRequired = true;
 
   if (!r.errors.empty()) {
     r.updated = current;

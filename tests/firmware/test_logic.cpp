@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "logic.h"
 
@@ -119,7 +120,10 @@ static ConfigState baseline() {
 static bool same(const ConfigState &a, const ConfigState &b) {
   return a.hostname == b.hostname && a.brightness == b.brightness && a.tzOverride == b.tzOverride &&
          a.tzOffsetSec == b.tzOffsetSec && a.nightMode == b.nightMode && a.nightBrightness == b.nightBrightness &&
-         a.nightStart == b.nightStart && a.nightEnd == b.nightEnd && a.ntpServer == b.ntpServer;
+         a.nightStart == b.nightStart && a.nightEnd == b.nightEnd && a.ntpServer == b.ntpServer &&
+         a.rare.enabled == b.rare.enabled && a.rare.types == b.rare.types && a.rare.firstType == b.rare.firstType &&
+         a.rare.firstReg == b.rare.firstReg && a.panel == b.panel && a.panelDriver == b.panelDriver &&
+         a.panelDecoder == b.panelDecoder && a.panelSwapRB == b.panelSwapRB && a.panelClkPhase == b.panelClkPhase;
 }
 
 static void config() {
@@ -162,14 +166,311 @@ static void config() {
   CHECK(update({{"ntpServer", "http://x"}}, cur).errors.size() == 1);
 }
 
+static void layout() {
+  // Glyph widths and the static/scroll decision (FULL_WIDTH_AVAIL = 62).
+  CHECK(textWidthPx(0) == 0 && textWidthPx(7) == 42);
+  CHECK(!needsScroll(10, 62));  // 60px fits
+  CHECK(needsScroll(11, 62));   // 66px scrolls
+  CHECK(!needsScroll(0, 0));
+
+  // Scrolling: 1px per tick, restart only once the text has fully left.
+  CHECK(nextScrollX(64, 3, 64) == 63);
+  CHECK(nextScrollX(-17, 3, 64) == -18);  // last column still visible
+  CHECK(nextScrollX(-18, 3, 64) == 64);   // gone: restart at the right edge
+  CHECK(nextScrollX(-36, 6, 40) == 40);   // clipped column restarts at its own width
+  {
+    int x = 64, ticks = 0;
+    do { x = nextScrollX(x, 3, 64); ticks++; } while (x != 64 && ticks < 1000);
+    CHECK(ticks == 64 + 18 + 1);  // full pass: across the panel plus the text's own width
+  }
+
+  // Route row on the 64px panel, SIN -> KUL.
+  RouteLayout l = routeLayout(3, 3, 64, 0.5f);
+  CHECK(l.fits && l.originX == 1 && l.destX == 46);
+  CHECK(l.destX + textWidthPx(3) - 2 == 62);  // last inked column of the destination
+  CHECK(l.trackStart == 20 && l.trackEnd == 44);
+  CHECK(l.markerX == 30);
+  CHECK(routeLayout(3, 3, 64, 0.0f).markerX == l.trackStart);
+  CHECK(routeLayout(3, 3, 64, 1.0f).markerX + ROUTE_MARKER_W - 1 == l.trackEnd);
+  CHECK(routeLayout(3, 3, 64, 7.0f).markerX == routeLayout(3, 3, 64, 1.0f).markerX);  // clamped
+  CHECK(routeLayout(3, 3, 64, -1.0f).markerX == 30);  // unknown: centered
+
+  // Fallback to plain text when the codes leave no usable track.
+  CHECK(routeLayout(4, 4, 64, 0.5f).fits);
+  CHECK(routeLayout(3, 5, 64, 0.5f).fits);
+  CHECK(!routeLayout(4, 5, 64, 0.5f).fits);
+  CHECK(!routeLayout(5, 5, 64, 0.5f).fits);
+  CHECK(routeLayout(3, 3, 48, 0.5f).fits);   // track exactly marker + 4
+  CHECK(!routeLayout(3, 3, 47, 0.5f).fits);  // one short
+  CHECK(!routeLayout(0, 3, 64, 0.5f).fits && !routeLayout(3, 0, 64, 0.5f).fits);
+
+  // Track pixels with known progress: solid up to the marker, a 1px gap each
+  // side of it, dotted after.
+  CHECK(routeTrackPixel(l, 19, true) == TrackPixel::None);  // outside the track
+  CHECK(routeTrackPixel(l, 45, true) == TrackPixel::None);
+  CHECK(routeTrackPixel(l, 20, true) == TrackPixel::Flown);
+  CHECK(routeTrackPixel(l, 28, true) == TrackPixel::Flown);
+  for (int x = 29; x <= 35; x++) CHECK(routeTrackPixel(l, x, true) == TrackPixel::None);
+  CHECK(routeTrackPixel(l, 36, true) == TrackPixel::Ahead);
+  CHECK(routeTrackPixel(l, 37, true) == TrackPixel::None);
+  CHECK(routeTrackPixel(l, 44, true) == TrackPixel::Ahead);
+
+  // Unknown progress: all dotted, never solid.
+  RouteLayout u = routeLayout(3, 3, 64, -1.0f);
+  int solid = 0;
+  for (int x = u.trackStart; x <= u.trackEnd; x++) solid += routeTrackPixel(u, x, false) == TrackPixel::Flown;
+  CHECK(solid == 0);
+  CHECK(routeTrackPixel(u, 20, false) == TrackPixel::Ahead);
+  CHECK(routeTrackPixel(u, 21, false) == TrackPixel::None);
+}
+
+static void squawks() {
+  for (const char *e : {"7500", "7600", "7700"}) CHECK(isEmergencySquawk(e));
+  for (const char *n : {"1200", "7000", "7777", "770", "77000", " 7700", "7700 ", ""}) CHECK(!isEmergencySquawk(n));
+  CHECK(!isEmergencySquawk(nullptr));
+}
+
+static void eta() {
+  CHECK(formatEta(-1) == "");
+  CHECK(formatEta(0) == "~1m");
+  CHECK(formatEta(45) == "~45m");
+  CHECK(formatEta(60) == "~1h");
+  CHECK(formatEta(83) == "~1h 23m");
+  CHECK(formatEta(605) == "~10h 05m");
+}
+
+static void overheadCue() {
+  // Blink once per overhead pass: carried over only while it stays overhead.
+  CHECK(carryOverheadCued(true, true, true, true));     // still overhead, already blinked
+  CHECK(!carryOverheadCued(true, true, false, true));   // overhead, not blinked yet
+  CHECK(!carryOverheadCued(true, true, true, false));   // left: next pass blinks again
+  CHECK(!carryOverheadCued(false, false, false, true)); // new to the list
+  CHECK(!carryOverheadCued(true, false, false, true));  // just came overhead
+  CHECK(overheadBorderOn(0) && overheadBorderOn(249));
+  CHECK(!overheadBorderOn(250) && !overheadBorderOn(499));
+  CHECK(overheadBorderOn(500) && overheadBorderOn(1000) && overheadBorderOn(1249));
+  CHECK(!overheadBorderOn(1250) && !overheadBorderOn(1500) && !overheadBorderOn(60000));
+}
+
+static void playlistLogic() {
+  std::vector<std::string> ids = {"a", "b", "c"};
+  std::vector<bool> none = {false, false, false};
+  CHECK(playlistIndexAfterPush({}, {}, "a") == -1);
+  CHECK(playlistIndexAfterPush(ids, none, "") == 0);
+  CHECK(playlistIndexAfterPush(ids, none, "b") == 1);   // keeps what's on screen
+  CHECK(playlistIndexAfterPush(ids, none, "zz") == 0);  // it left: start over
+  std::vector<bool> emerg = {false, false, true};
+  CHECK(playlistIndexAfterPush(ids, emerg, "b") == 2);  // emergency wins
+  CHECK(playlistHolding(emerg) && !playlistHolding(none));
+
+  CHECK(!playlistShouldAdvance(9999, 10000, 3, false));
+  CHECK(playlistShouldAdvance(10000, 10000, 3, false));
+  CHECK(!playlistShouldAdvance(60000, 10000, 1, false));  // a single entry never rotates
+  CHECK(!playlistShouldAdvance(60000, 10000, 3, true));   // held by an emergency
+  CHECK(playlistNextIndex(0, 3) == 1 && playlistNextIndex(2, 3) == 0 && playlistNextIndex(0, 0) == -1);
+}
+
+static void history() {
+  CHECK(utf8Truncate("SQ12", 8) == "SQ12");
+  CHECK(utf8Truncate("ABCDEFGH", 4) == "ABCD");
+  CHECK(utf8Truncate("Zurich \xC3\xBC", 8) == "Zurich ");     // never splits the 2-byte u-umlaut
+  CHECK(utf8Truncate("Zurich \xC3\xBC", 9) == "Zurich \xC3\xBC");
+  CHECK(utf8Truncate(nullptr, 4) == "");
+
+  CHECK(jsonString("a\"b\\c") == "\"a\\\"b\\\\c\"");
+  CHECK(jsonString("x\ny\x01") == "\"x\\ny\\u0001\"");
+  CHECK(jsonString("S\xC3\xA3o Paulo") == "\"S\xC3\xA3o Paulo\"");  // UTF-8 passes through
+
+  Sighting s;
+  s.t = 1796533800;
+  s.id = "76cdb6";
+  s.flight = "SQ12";
+  s.origin = "SIN";
+  s.dest = "KUL";
+  CHECK(sightingJsonLine(s) == "{\"t\":1796533800,\"id\":\"76cdb6\",\"f\":\"SQ12\",\"o\":\"SIN\",\"d\":\"KUL\"}");
+
+  SightingDedupe d(3, 1800);
+  CHECK(d.shouldRecord("a|SQ12", 1000));
+  CHECK(!d.shouldRecord("a|SQ12", 1030));   // 30s re-push
+  CHECK(!d.shouldRecord("a|SQ12", 2799));
+  CHECK(d.shouldRecord("a|SQ12", 2800));    // a new pass after 30 min
+  CHECK(d.shouldRecord("b|TR8", 2800));
+  d.remember("c|X", 2000);                  // seeded from flash
+  CHECK(!d.shouldRecord("c|X", 2100));
+  CHECK(d.shouldRecord("e|Y", 2900));       // over capacity: the oldest key (c|X) goes
+  CHECK(d.size() == 3);
+  CHECK(d.shouldRecord("c|X", 2950));       // forgotten, so recorded again
+  d.clear();
+  CHECK(d.size() == 0 && d.shouldRecord("a|SQ12", 2810));
+}
+
+static void rare() {
+  std::string l;
+  CHECK(normalizeTypeList("a388, b748 ,C5M", &l) && l == "A388,B748,C5M");
+  CHECK(normalizeTypeList("A388,a388", &l) && l == "A388");  // duplicates dropped
+  CHECK(normalizeTypeList("", &l) && l.empty());
+  CHECK(normalizeTypeList(" , ", &l) && l.empty());
+  for (const char *bad : {"A", "A3888", "A38-8", "A388;B748"}) CHECK(!normalizeTypeList(bad, &l));
+  CHECK(!normalizeTypeList("A1,A2,A3,A4,A5,A6,A7,A8,A9,B1,B2,B3,B4,B5,B6,B7,B8", &l));  // 17 codes
+  CHECK(normalizeTypeList("A1,A2,A3,A4,A5,A6,A7,A8,A9,B1,B2,B3,B4,B5,B6,B7", &l));    // 16 is fine
+
+  CHECK(typeInList("A388,B748,C5M", "b748"));
+  CHECK(typeInList("A388,B748,C5M", "C5M"));
+  CHECK(!typeInList("A388,B748,C5M", "B74"));    // no prefix matches
+  CHECK(!typeInList("A388,B748,C5M", "B7488"));
+  CHECK(!typeInList("A388", "") && !typeInList("A388", nullptr) && !typeInList("", "A388"));
+
+  RareConfig c;
+  c.types = "A388";
+  CHECK(!isRare(c, "A388", true, true));  // opt-in: off by default
+  c.enabled = true;
+  CHECK(isRare(c, "A388", false, false));             // watched type
+  CHECK(isRare(c, "B738", true, false));              // first-ever type (on by default)
+  CHECK(!isRare(c, "B738", false, true));             // first-ever registration is off by default
+  c.firstReg = true;
+  CHECK(isRare(c, "B738", false, true));
+  c.firstType = false;
+  CHECK(!isRare(c, "B738", true, false));
+
+  CHECK(playlistSlotMs(10000, false) == 10000 && playlistSlotMs(10000, true) == 20000);
+  CHECK(showRareBorder(true, false) && !showRareBorder(true, true) && !showRareBorder(false, false));
+
+  CHECK(seenHash("9v-ska") == seenHash("9V-SKA"));
+  CHECK(seenHash("A388") != seenHash("A389"));
+  SeenSet set;
+  CHECK(set.insert(seenHash("A388")) && !set.insert(seenHash("a388")));
+  CHECK(set.insert(5) && set.insert(1) && set.insert(3) && set.size() == 4);
+  CHECK(set.contains(1) && set.contains(3) && set.contains(5) && !set.contains(2));
+  set.clear();
+  CHECK(!set.contains(1));
+
+  Sighting s;
+  s.t = 1;
+  s.type = "A388";
+  s.newType = true;
+  CHECK(sightingJsonLine(s) == "{\"t\":1,\"ty\":\"A388\",\"nt\":1}");
+
+  // Config: PATCH semantics, validation, opt-in fields.
+  ConfigState cur = baseline();
+  ConfigResult r = update({{"rareEnabled", "1"}, {"rareTypes", "a388 b748"}, {"rareFirstReg", "on"}}, cur);
+  CHECK(r.errors.empty() && r.updated.rare.enabled && r.updated.rare.types == "A388,B748");
+  CHECK(r.updated.rare.firstReg && r.updated.rare.firstType == cur.rare.firstType && !r.rebootRequired);
+  r = update({{"rareTypes", "A388,BOEING747"}}, cur);
+  CHECK(r.errors.size() == 1 && r.errors[0].first == "rareTypes" && same(r.updated, cur));
+}
+
+// Every row of a layout inside the panel, no two drawn things overlapping.
+static bool layoutSound(const Layout &l) {
+  std::vector<std::vector<int>> owner(l.h, std::vector<int>(l.w, 0));
+  int id = 0;
+  bool ok = true;
+  auto claim = [&](int x, int y, int w, int h) {
+    id++;
+    if (x < 0 || y < 0 || x + w > l.w || y + h > l.h) { ok = false; return; }
+    for (int yy = y; yy < y + h; yy++)
+      for (int xx = x; xx < x + w; xx++) {
+        if (owner[yy][xx]) ok = false;
+        owner[yy][xx] = id;
+      }
+  };
+  for (const TextRow *r : {&l.airline, &l.flightAlt, &l.make, &l.model, &l.tail, &l.city})
+    if (r->show) claim(r->regionX, r->y, r->regionW, 8);
+  if (l.routeY >= 0) claim(0, l.routeY, l.w, 8);
+  if (l.iconSize) claim(l.iconX, l.iconY, l.iconSize, l.iconSize);
+  // Clock: size-2 time (16px) and size-1 date (8px), both on screen.
+  bool clock = l.clockTimeY >= 0 && l.clockTimeY + 16 <= l.clockDateY && l.clockDateY + 8 <= l.h;
+  return ok && clock;
+}
+
+static void panels() {
+  size_t n = 0;
+  const PanelSpec *specs = panelSpecs(&n);
+  CHECK(n == 4);
+  for (size_t i = 0; i < n; i++) {
+    PanelSize s;
+    CHECK(parsePanelSize(specs[i].name, &s) && s == specs[i].size);
+    Layout l = layoutFor(s);
+    CHECK(l.w == specs[i].w && l.h == specs[i].h);
+    CHECK(layoutSound(l));
+    // Every panel shows the flight, the type and the route; the airline and
+    // the cities either have a row or ride along on another.
+    CHECK(l.flightAlt.show && l.model.show && l.routeY >= 0 && l.city.show);
+    CHECK(l.airline.show || l.airlineInCity);
+    CHECK(l.tail.show || l.modelWithTail);
+    CHECK(l.iconSize == 24 || l.iconSize == 16);
+    CHECK(l.city.avail == 0);
+  }
+  PanelSize s;
+  CHECK(!parsePanelSize("128x64", &s) && !parsePanelSize("", &s));
+
+  // 64x64 is exactly the pre-1.6 layout.
+  Layout l = layoutFor(PanelSize::P64x64);
+  CHECK(l.airline.y == 0 && l.flightAlt.y == 10 && l.make.y == 20 && l.model.y == 28 && l.tail.y == 36);
+  CHECK(l.routeY == 46 && l.city.y == 56 && l.iconSize == 24 && l.iconX == 0 && l.iconY == 20);
+  CHECK(l.make.regionX == 26 && l.make.regionW == 37 && l.airline.avail == 62);
+  CHECK(!l.modelWithTail && !l.airlineInCity && l.clockTimeY == 24 && l.clockDateY == 44);
+
+  CHECK(panelNeedsE(PanelSize::P64x64) && panelNeedsE(PanelSize::P80x40) && panelNeedsE(PanelSize::P96x48));
+  CHECK(!panelNeedsE(PanelSize::P64x32));
+  CHECK(resolvePanelDriver(PanelDriver::Auto, PanelSize::P64x64) == PanelDriver::FM6126A);
+  CHECK(resolvePanelDriver(PanelDriver::Auto, PanelSize::P64x32) == PanelDriver::ShiftReg);
+  CHECK(resolvePanelDriver(PanelDriver::ShiftReg, PanelSize::P64x64) == PanelDriver::ShiftReg);
+  PanelDriver d;
+  CHECK(parsePanelDriver("fm6126a", &d) && d == PanelDriver::FM6126A && !parsePanelDriver("ICN2038S", &d));
+  PanelDecoder dec;
+  CHECK(parsePanelDecoder("sm5368", &dec) && dec == PanelDecoder::SM5368 && !parsePanelDecoder("x", &dec));
+  CHECK(std::string(panelDriverName(PanelDriver::Auto)) == "auto");
+  CHECK(std::string(panelDecoderName(PanelDecoder::Standard)) == "standard");
+
+  // Downscale: a flat colour stays that colour; a 3px-period stripe pattern
+  // keeps its corner pixels dominant.
+  uint16_t src[24 * 24], dst[16 * 16];
+  for (auto &p : src) p = 0xF81F;
+  downscaleIcon24to16(src, dst);
+  bool flat = true;
+  for (auto p : dst) flat = flat && p == 0xF81F;
+  CHECK(flat);
+  for (int i = 0; i < 24 * 24; i++) src[i] = 0xFFFF;
+  downscaleIcon24to16(src, dst);
+  CHECK(dst[0] == 0xFFFF && dst[255] == 0xFFFF);
+  for (int i = 0; i < 24 * 24; i++) src[i] = 0;
+  src[0] = 0xFFFF; // one white corner pixel: weight 4/9
+  downscaleIcon24to16(src, dst);
+  CHECK(dst[0] == (uint16_t)(((31 * 4 + 4) / 9) << 11 | ((63 * 4 + 4) / 9) << 5 | ((31 * 4 + 4) / 9)));
+  CHECK(dst[1] == 0 && dst[16] == 0);
+
+  CHECK(joinText("A359", "9V-SHM", " ") == "A359 9V-SHM");
+  CHECK(joinText("", "9V-SHM", " ") == "9V-SHM" && joinText("A359", "", " ") == "A359");
+
+  // Config: panel fields validate, and any change needs a reboot.
+  ConfigState cur = baseline();
+  ConfigResult r = update({{"panel", "96x48"}, {"panelDecoder", "sm5368"}, {"panelSwapRB", "1"}}, cur);
+  CHECK(r.errors.empty() && r.rebootRequired && r.updated.panel == PanelSize::P96x48);
+  CHECK(r.updated.panelDecoder == PanelDecoder::SM5368 && r.updated.panelSwapRB && !r.updated.panelClkPhase);
+  r = update({{"panel", "64x64"}, {"panelDriver", "auto"}}, cur);
+  CHECK(r.errors.empty() && !r.rebootRequired);
+  r = update({{"panel", "32x16"}}, cur);
+  CHECK(r.errors.size() == 1 && r.errors[0].first == "panel" && same(r.updated, cur));
+  r = update({{"panelDriver", "bogus"}}, cur);
+  CHECK(r.errors.size() == 1 && r.errors[0].first == "panelDriver");
+}
+
 int main() {
   versions();
   offsets();
   validation();
   night();
+  layout();
   webPaths();
   text();
   config();
+  squawks();
+  eta();
+  overheadCue();
+  playlistLogic();
+  history();
+  rare();
+  panels();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

@@ -66,7 +66,7 @@ export default function Dashboard({ status }) {
         </Alert>
       )}
 
-      <Screen />
+      <Screen width={status?.panelWidth} height={status?.panelHeight} />
 
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, px: 1 }}>
         <Brightness6Icon color="action" />

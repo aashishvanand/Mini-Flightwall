@@ -1,6 +1,6 @@
 # Mini Flightwall
 
-A 64×64 RGB LED matrix that shows whatever aircraft is currently flying overhead — flight number, altitude, airline logo, aircraft type and registration, and route with a flight-progress marker — updated automatically every 30 seconds. When there's nothing overhead, it falls back to a clock.
+A 64×64 RGB LED matrix (or another Waveshare HUB75 panel, see [Supported panels](#supported-panels)) that shows whatever aircraft is currently flying overhead — flight number, altitude, airline logo, aircraft type and registration, and route with a flight-progress marker — updated automatically every 30 seconds. When there's nothing overhead, it falls back to a clock.
 
 An n8n workflow polls [OpenSky Network](https://opensky-network.org/) and [FlightRadar24](https://www.flightradar24.com/)'s live feed for aircraft near a configured home location, enriches the match with route/aircraft-type data from [adsbdb](https://www.adsbdb.com/) (cross-checked against FR24's live data, since adsbdb's callsign→route table can be stale), and POSTs a JSON payload to a small HTTP server running on an ESP32-S3.
 
@@ -39,6 +39,31 @@ You'll also need:
 - A machine running [n8n](https://n8n.io/) (self-hosted or cloud) to run the workflow
 - A free [OpenSky Network](https://opensky-network.org/) API client ID/secret (OAuth2 client credentials)
 
+### Supported panels
+
+Since firmware 1.6.0, one firmware build drives any of these. Choose the panel on the admin console's **Config** tab; it applies on reboot. Pitch (2–5 mm), GOB coating and flexible PCBs make no difference to the firmware. Only the pixel count does.
+
+| Panel | Waveshare variants | Layout | Driver chip | Row decoder | Notes |
+|---|---|---|---|---|---|
+| 64×64 | P2, P2.5, P3, P3 flexible | the original five sections, 24 px logo | Auto (FM6126A) | Standard | The panel this project was built on. Uses the E line (set automatically) |
+| 64×32 | P2.5, P3, P4, P5 | 16 px logo + flight and type, route, airline + cities | Auto (shift register) | Standard | 1/16 scan, no E line |
+| 80×40 | P4 | 16 px logo + flight and type, airline, route, cities | Auto (shift register) | Standard | 1/20 scan, uses E (set automatically). Not yet tested on hardware: if the image is banded, try the other driver and decoder |
+| 96×48 | P2.5 flexible | airline, flight, 16 px logo + make and type, route, cities | Auto (shift register) | **SM5368** | Newer (V2) panels use the SM5368 decoder and have red and blue swapped: set **Row decoder = SM5368** and tick **Swap red and blue** |
+
+On the smaller layouts the board scales the pushed 24×24 logo down to 16×16 and puts the registration after the type (`A359 9V-SHM`). On 64×32 the airline name leads the scrolling city row. The n8n workflow doesn't need to know which panel is fitted.
+
+**Why the panel isn't detected automatically:** HUB75 is a one-way interface. The board sends pixel data, row addresses and clock pulses, and the panel sends nothing back: no ID chip, no return wire. Driving a 64×32 panel as if it were 64×64 doesn't fail on the board's side; the panel just shows garbled rows. The driver chip and row decoder can't be sensed either. So the panel is chosen by the person who can see it: once, on the Config tab. Nothing needs to be hardcoded or reflashed.
+
+**If the picture is wrong after switching panels:**
+
+- Nothing, or random lines: try the other **Driver chip** (FM6126A or plain shift register).
+- Only half the rows, or the image repeated in bands: check the panel size, then the **Row decoder**.
+- Red where blue should be: tick **Swap red and blue**.
+- Everything shifted or ghosted by one pixel: tick **Invert clock phase**.
+- Wrong size picked and the panel is unreadable: the admin console still works at `http://<hostname>.local/` (the IP is also in the serial log). Change it back there and reboot.
+
+Sources for the per-panel settings: Waveshare's [RGB-Matrix-P4-80x40 page](https://docs.waveshare.com/RGB-Matrix-Px-80x40), [ESP32 LED-matrix tutorial](https://docs.waveshare.com/ESP32-Peripheral-Tutorials/Display/LED-Matrix) and [RGB-Matrix-P2.5-96x48-F wiki](https://www.waveshare.com/wiki/RGB-Matrix-P2.5-96x48-F); the HUB75 DMA library's [discussion of the 96×48 V2 panel](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA/discussions/550); [petus/LED_Matrix_Panel](https://github.com/petus/LED_Matrix_Panel) and its chiptron.eu write-up.
+
 ## Repo layout
 
 ```
@@ -70,7 +95,7 @@ No SD card is needed (since firmware 1.3.0 -- icons arrive inline with every pus
 
 | Signal | GPIO | Where it's set |
 |---|---|---|
-| HUB75 row-address line E (needed for 64-row panels) | 9 | `mxconfig.gpio.e` in `setupMatrix()` |
+| HUB75 row-address line E (panels taller than 32 rows; left unassigned on 64×32) | 9 | `mxconfig.gpio.e` in `setupMatrix()` |
 
 ### Case
 
@@ -139,7 +164,20 @@ Airline logos are trademarks of their respective owners. They're included for pe
 
 Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced them from a remote manifest (`tools/sync_icons_r2.sh`); that path is gone as of 1.3.0. `icons/` is kept for reference only.
 
+### Playlist (firmware 1.5.0+)
+
+The matrix shows every aircraft in the rotation pool (within 8 km), not just
+one per poll. Each push carries up to 6 aircraft, nearest first, and the panel
+shows each for 10 seconds before moving to the next. A new push replaces the
+list but keeps the aircraft that's on screen (the 30s re-push doesn't restart
+the rotation or its scrolling). An emergency squawk holds the panel on that
+aircraft for as long as it's listed. The "overhead now" blink happens once per
+aircraft per pass, not every time the rotation comes back to it.
+`/api/status` reports `playlistSize` and `playlistIndex`.
+
 ### Display layout
+
+This is the 64×64 layout; the other panels are described under [Supported panels](#supported-panels).
 
 Five sections of 6×8 px text (size 1), separated by 2 px gaps. The logo sits at the left edge of the middle section, and the text beside it is clipped to its own column so a scrolling name never runs over the logo:
 
@@ -155,7 +193,10 @@ Five sections of 6×8 px text (size 1), separated by 2 px gaps. The logo sits at
 
 - **Logo**: 24×24 px at x 0–23, y 20–43, drawn from the push's `iconData` (see "Icons" above). If a push has no valid icon, that space stays blank and the text column doesn't move.
 - **Beside the logo**: make, ICAO type and registration on three 8px rows starting at x 26, which exactly fill the logo's 24px height (a 6-character registration like `9V-SMA` exactly fills the column; anything longer scrolls within it). Before 1.3.1 there were only make and type, spaced out at y 24 and y 34.
+- **City row** (firmware 1.5.0+): when the payload has `etaMin`, a rough time to the destination follows the city names: `Singapore Changi -> Soekarno-Hatta   lands ~1h 23m`.
+- **Overhead now** (firmware 1.5.0+): when the shown aircraft comes within 3 km of home (`overhead: true`), the panel's 1px border blinks green three times (~1.5s). The 30s re-push of the same aircraft doesn't blink again; a different flight arriving overhead does.
 - **Other rows** stay still when the text fits, and scroll when it doesn't. The flight/altitude row is usually long enough to scroll.
+- **Emergency squawk** (firmware 1.5.0+): when the payload carries `squawk` with 7500 (unlawful interference), 7600 (radio failure) or 7700 (general emergency), the code leads the flight row (`7700 SQ12   35000ft▲ 460kt`) and the whole row is drawn red. The text carries the meaning; the color reinforces it.
 - **Climb/descend**: a green ▲ (climbing) or amber ▼ (descending) after the altitude, omitted within ±200 ft/min of level. Both are CP437 glyphs (`0x1E`/`0x1F`) from Adafruit GFX's built-in font — no custom bitmaps.
 - **Route row**: origin code flush left, destination flush right, and a track between them with a green ► (`0x10`) at the payload's `progress` — solid over the part already flown, dotted over what's left. Without `progress` (an FR24-only route, which has no airport coordinates) the marker sits centered on an all-dotted track.
 
@@ -177,9 +218,10 @@ Every 30s
   -> Fetch Nearby States (OpenSky, OAuth2 credential) -\
      Fetch Nearby States (FR24)                         >-- Merge Position Data -> Nearest Aircraft
   -> Aircraft Found?
-       true  -> Lookup Route (adsbdb) -> Compare Routes -> Lookup Icon -\
-                Lookup Aircraft (adsbdb, cached) ------------------------ >-- Merge Matrix Data
-                  -> Build Payload (Matrix64) -> Push to Matrix -> Record Push (Matrix) -> Health Alert
+       true  -> Lookup Route (adsbdb, cached) -> Compare Routes -> Lookup Icon -\
+                Lookup Aircraft (adsbdb, cached) -------------------------------- >-- Merge Matrix Data
+                  -> Build Payload (Matrix64) -> Build Playlist (Matrix64) -> Push to Matrix
+                  -> Record Push (Matrix) -> Health Alert
        false -> Sky Empty?
                   true  (EMPTY: a feed answered, nothing in range)  -> Clear Matrix
                   false (UPSTREAM_ERROR: both feeds failed)         -> Health Alert (display left as is)
@@ -203,6 +245,18 @@ Every 30s
   100 km of the track between them. adsbdb's flight number (`SQ12`) is
   only shown alongside adsbdb's own route; otherwise the panel shows the
   ATC callsign.
+- **Playlist**: route, aircraft and logo lookups still run for one aircraft
+  per poll, the rotation's pick, shared with the clocks. `Build Playlist
+  (Matrix64)` keeps each built payload in workflow static data
+  (`matrixPlaylist`) and re-sends it while that aircraft stays in the
+  rotation pool, with altitude, speed, climb/descend, progress, ETA, overhead
+  and squawk refreshed from the current poll. A newly arrived aircraft joins
+  on its first rotation turn; one that leaves the pool (or whose entry is
+  over 10 minutes old) is dropped. The list is capped at 6, nearest first.
+- **Caching**: adsbdb routes are cached per callsign in workflow static
+  data for 1h (30 min when adsbdb has no record) and aircraft records per
+  `icao24` for 6h (1h for unknown hexes), so an aircraft that stays in range
+  isn't re-queried on every 30s poll. Network errors aren't cached.
 - **Aircraft type**: adsbdb's `/v0/aircraft/{icao24}` lookup is the
   richer source (full manufacturer name + ICAO type), but doesn't have
   every hex (private/GA aircraft, newly registered, or a hex reassigned
@@ -229,35 +283,57 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
 5. **Fill in `Config (edit per location)`:**
    - `HOME_LAT` / `HOME_LON` — your location's coordinates (placeholders are `0` — replace before running)
    - `RADIUS_DEG` — search radius in degrees (default `0.15` ≈ ~16km)
+   - `BEARING_MIN_DEG` / `BEARING_MAX_DEG` — optional viewing window: only aircraft whose bearing from home lies between these, clockwise from min, are shown (`300`/`60` wraps through north). Default `0`/`360` = off. An emergency squawk is shown even outside the window
    - `MATRIX_IP` — your ESP32's LAN IP (placeholder `YOUR_MATRIX_IP`)
 6. Optional: connect a notification node (ntfy, email, ...) to **Health Alert**'s output. It emits an item when both position feeds have been down for ~5 minutes, when the matrix has rejected 10 pushes in a row, and when it recovers.
 
 The workflow settings in the template keep successful executions out of the database (`saveDataSuccessExecution: none`), give every HTTP request a timeout (5s feeds, 4s adsbdb, 3s matrix) with no retries inside a run (the next 30s poll is the retry), and cap a run at 28s so runs never overlap.
 
-Then activate it. It polls every 30 seconds, finds the nearest airborne aircraft, looks up and verifies its route and aircraft type, and pushes a display payload to the matrix. FlightRadar24's feed here is its unofficial public `data-cloud.flightradar24.com/zones/fcgi/feed.js` endpoint. It isn't an official or documented API: FR24 can change, rate-limit or block it at any time, and using it may go against their terms of service. Keep it to personal use and proceed with caution, or use [FR24's official API](https://fr24api.flightradar24.com/) for anything dependable or commercial. If it's ever unreachable, the workflow just falls back to OpenSky-only positioning and adsbdb-only routing (via the plausibility check above), same as before FR24 was added.
+Then activate it. It polls every 30 seconds, picks the next aircraft in rotation, looks up and verifies its route and aircraft type, and pushes the matrix every nearby aircraft it has built so far (see "Playlist" above). FlightRadar24's feed here is its unofficial public `data-cloud.flightradar24.com/zones/fcgi/feed.js` endpoint. It isn't an official or documented API: FR24 can change, rate-limit or block it at any time, and using it may go against their terms of service. Keep it to personal use and proceed with caution, or use [FR24's official API](https://fr24api.flightradar24.com/) for anything dependable or commercial. If it's ever unreachable, the workflow just falls back to OpenSky-only positioning and adsbdb-only routing (via the plausibility check above), same as before FR24 was added.
 
 ### Payload shape
 
+The workflow sends `{ "aircraft": [ <entry>, ... ] }`: up to 6 entries,
+nearest first. Firmware 1.5.0+ uses `aircraft` when it's present, and
+otherwise treats the body as a single entry (the pre-1.5.0 shape). It accepts
+bodies up to 16 KB. **Firmware before 1.5.0 refuses anything over 4 KB, which
+includes every playlist body, so flash 1.5.0 before importing a workflow with
+`Build Playlist (Matrix64)`.** One entry:
+
 ```json
 {
+  "id": "76cdb6",
   "flight": "SQ123",
   "altitudeFt": 35000,
   "speedKt": 460, "verticalRateFpm": 1200,
   "airline": "Singapore Airlines",
-  "originCode": "SIN", "destCode": "KUL", "progress": 0.42,
+  "originCode": "SIN", "destCode": "KUL", "progress": 0.42, "etaMin": 38,
   "originCity": "Singapore Changi Airport",
   "destCity": "Kuala Lumpur International Airport",
   "icon": "sq_logo", "iconData": "<1536 base64 chars>",
-  "make": "Airbus", "modelShort": "A388", "tail": "9V-SKA"
+  "make": "Airbus", "modelShort": "A388", "tail": "9V-SKA",
+  "squawk": "7700", "overhead": true
 }
 ```
 
+`squawk` is only sent for an emergency code (7500/7600/7700). `Nearest
+Aircraft` shows such an aircraft every cycle until the code clears, ahead of
+the normal rotation; firmware older than 1.5.0 ignores the field.
 `tail` is the registration (FR24 first, then adsbdb), shown under the type
 beside the logo; omitted when neither source has it (typically private/GA).
 `progress` (0–1, share of the trip flown) is distance-from-origin over
 origin + remaining distance, and is only sent when adsbdb supplied both
-airports' coordinates. `iconData` is described under "Icons" above; `icon`
+airports' coordinates. `etaMin` (minutes to the destination) is the
+remaining great-circle distance over the current ground speed: same
+condition as `progress`, and only at 60 kt or more. A rough figure: no
+approach pattern, and winds change. `overhead` is `true` when the aircraft is
+within 3 km of home (ground distance) and omitted otherwise.
+Firmware older than 1.5.0 ignores `etaMin` and `overhead`. `iconData` is described under "Icons" above; `icon`
 (the logo code) is ignored by firmware 1.3.0+ and kept for older builds.
+
+`id` identifies the aircraft (its icao24, or `callsign:XXX` without one), so
+the firmware can keep its place in the playlist across pushes; without it the
+flight text is used.
 
 `speedKt` / `verticalRateFpm` are `null` when the source feed didn't report
 them for that aircraft (firmware omits the line rather than showing `0`).
@@ -270,7 +346,7 @@ name adsbdb would have added.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/display` | POST | Push a new display payload (JSON) -- this is what the n8n workflow calls every 30s |
+| `/api/display` | POST | Push a new display payload (JSON: one aircraft, or `{"aircraft": [...]}` for the playlist, 1.5.0+) -- this is what the n8n workflow calls every 30s. Answers `{"ok":true,"entries":N}` |
 | `/api/clear` | POST | Clear the display, fall back to the NTP clock |
 | `/debug/screenshot.bmp` | GET | Returns the current frame as a BMP -- no camera needed to see what's on the panel |
 
@@ -282,7 +358,7 @@ normal operation, they exist for the page's own JS to call.
 |---|---|---|
 | `/` | GET | Admin dashboard -- live preview, status, WiFi scan, config, log, reboot, firmware update |
 | `/api/status` | GET | JSON status snapshot (uptime, heap/PSRAM, WiFi, whether an icon is showing, current config, what's showing) |
-| `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
+| `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server / rare-aircraft alerts (`rareEnabled`, `rareTypes`, `rareFirstType`, `rareFirstReg`; 1.5.0+) / LED panel (`panel` = `64x64`/`64x32`/`80x40`/`96x48`, `panelDriver` = `auto`/`shiftreg`/`fm6126a`, `panelDecoder` = `standard`/`sm5368`, `panelSwapRB`, `panelClkPhase`; 1.6.0+, applied on reboot) (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
 | `/api/reboot` | POST | Reboot the board. **Auth** |
 | `/api/log` | GET | Tail of the in-memory log ring buffer (plain text) |
 | `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). Scan only -- the board joins the network in `secrets.h`. **Auth** |
@@ -290,9 +366,11 @@ normal operation, they exist for the page's own JS to call.
 | `/api/web/clear` | POST | Empty the staging area `/web.next/` ahead of a deploy. **Auth** |
 | `/api/web/upload` | POST | Write one file (multipart, field `file`, filename = the relative target path, e.g. `assets/index-XYZ.js.gz`) into `/web.next/`. Safe relative `.gz` paths only, 4MB per file; answers with the bytes written. **Auth**. Used by `tools/deploy_web.py` |
 | `/api/web/commit` | POST | Swap the staged `/web.next/` in for the live `/web/` (refused unless it has an `index.html.gz`). **Auth** |
+| `/api/history` | GET | The flight history log (1.5.0+): one JSON object per line, oldest first (`application/x-ndjson`), `{"t":unix-seconds,"id","f":flight,"al":airline,"o","d":route,"ty":type,"r":registration}`, plus `"nt":1` / `"nr":1` on the first sighting ever of that type / registration. See "Flight history" below |
+| `/api/history/clear` | POST | Delete the flight history and the seen type/registration sets. **Auth** |
 | `/api/fat/format` | POST | Erase and re-create the FATFS partition -- the recovery path if it stops mounting (the firmware never formats a previously working partition by itself). Erases the admin console; redeploy it afterwards. **Auth** |
 
-**Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). With the default `changeme` password, all of these writes are refused outright -- set real credentials in `secrets.h`. `/api/display` rejects bodies over 4KB and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
+**Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). With the default `changeme` password, all of these writes are refused outright -- set real credentials in `secrets.h`. `/api/display` rejects bodies over 16KB (4KB before 1.5.0) and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
 
 ## Admin web console
 
@@ -300,8 +378,8 @@ normal operation, they exist for the page's own JS to call.
 `matrix64/03_aircraft_display/web/`), not a status page: the panel preview
 and status numbers auto-refresh via JS polling `/api/status` and
 `/debug/screenshot.bmp` (no need to reload the page). From it you can scan
-for WiFi networks, watch the
-live log, edit hostname/brightness/timezone-override, reboot, and flash new
+for WiFi networks, browse the flight history, watch the
+live log, edit hostname/brightness/timezone-override, pick the LED panel, reboot, and flash new
 firmware -- all documented in the API table above.
 
 Unlike the previous plain-HTML version, the built app isn't baked into the
@@ -347,6 +425,46 @@ has. That's an explicit, accepted tradeoff for a board that's meant to
 never be exposed to the WAN, not an oversight. Changing config, flashing
 firmware, and deploying the web console itself are the exceptions, gated
 behind HTTP Basic Auth; see "OTA firmware updates" below for why.
+
+### Flight history (firmware 1.5.0+)
+
+The board logs every aircraft it's sent: one line per aircraft per pass in
+`/history/sightings.jsonl` on FATFS, with the time, id, flight, airline,
+route, type and registration. A pass is the time an aircraft stays in the
+pushes: it's written once, and again only after 30 minutes without a write,
+so the 30s re-push doesn't touch the flash each time. After a reboot that
+memory is rebuilt from the log first. Nothing is logged until NTP has synced,
+since a sighting needs a timestamp. The log rotates at 256 KB to one previous
+file, so roughly the last 3,000 sightings are kept.
+
+The **History** tab reads `/api/history` and works out, in the browser:
+sightings today, in the last 7 days and in total; the top airlines, aircraft
+types and routes of the last 7 days; and the 100 most recent sightings. **Clear
+history** (admin login) deletes the log, along with the rare-aircraft memory below.
+
+### Rare-aircraft alerts (firmware 1.5.0+)
+
+Opt-in, from the Config tab. An aircraft counts as rare when it's:
+
+- a type on the **watch list**: up to 16 ICAO type codes. The default is
+  `A388,B748,B744,A124,A225,AN22,B52,C5M,CONC`.
+- a type the board has **never seen before** (on by default once the alerts
+  are enabled).
+- a registration it has **never seen before** (off by default: at first,
+  every registration is new).
+
+A rare aircraft gets a steady gold border and a 20-second playlist slot
+instead of 10. An emergency squawk takes precedence: no gold border then. The
+"overhead now" blink still draws on top of either.
+
+"Never seen" is permanent rather than limited to the kept log: every type and
+registration the history has recorded is kept as a 4-byte hash in
+`/history/seen_types.bin` and `seen_regs.bin`. That happens whether or not the
+alerts are enabled, so turning them on later doesn't flag everything. A hash
+collision can only hide a "first", never invent one. A first sighting is
+logged with `"nt":1` / `"nr":1`, and the History tab shows **new type**,
+**new reg** and **watched** badges, plus a count of new types in the last 7
+days. "Clear history" clears these sets too.
 
 ### OTA firmware updates
 

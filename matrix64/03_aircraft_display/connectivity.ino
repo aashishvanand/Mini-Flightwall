@@ -31,15 +31,37 @@ void setupFatFS() {
   }
 }
 
+// Panel size and layout from the Config tab (cfgPanel). Called right after
+// loadConfig(), before anything draws or sets a scroll position.
+void initPanelGeometry() {
+  const mfw::PanelSpec &spec = mfw::panelSpec(cfgPanel);
+  panelW = spec.w;
+  panelH = spec.h;
+  layout = mfw::layoutFor(cfgPanel);
+}
+
 void setupMatrix() {
-  HUB75_I2S_CFG mxconfig(PANEL_RES_X, PANEL_RES_Y, PANEL_CHAIN);
-  // Confirmed working config for this board+panel, arrived at via Waveshare's
-  // stock panel examples (gpio.e is the row-address line; without it, content
-  // straddling the row-32 boundary splits into two bands).
-  mxconfig.gpio.e = 9;
-  mxconfig.clkphase = false;
-  mxconfig.driver = HUB75_I2S_CFG::FM6126A;
+  HUB75_I2S_CFG mxconfig(panelW, panelH, PANEL_CHAIN);
+  // The ESP32-S3 defaults match the Waveshare board's HUB75 header; only E
+  // (row address line 5) is board-specific. Panels taller than 32 rows
+  // (1/20 scan and up) need it; on 64x32 (1/16 scan) it stays unassigned.
+  if (mfw::panelNeedsE(cfgPanel)) mxconfig.gpio.e = 9;
+  // Some panels (e.g. the 96x48 V2) have red and blue swapped on the connector.
+  if (cfgPanelSwapRB) {
+    std::swap(mxconfig.gpio.r1, mxconfig.gpio.b1);
+    std::swap(mxconfig.gpio.r2, mxconfig.gpio.b2);
+  }
+  mxconfig.clkphase = cfgPanelClkPhase;
+  mfw::PanelDriver driver = mfw::resolvePanelDriver(cfgPanelDriver, cfgPanel);
+  mxconfig.driver = driver == mfw::PanelDriver::FM6126A ? HUB75_I2S_CFG::FM6126A : HUB75_I2S_CFG::SHIFTREG;
+  if (cfgPanelDecoder == mfw::PanelDecoder::SM5368) mxconfig.line_decoder = HUB75_I2S_CFG::SM5368;
   mxconfig.double_buff = true;
+  consoleLog.printf("Panel: %s, driver %s, decoder %s%s%s\n", mfw::panelSpec(cfgPanel).name,
+                    mfw::panelDriverName(driver), mfw::panelDecoderName(cfgPanelDecoder),
+                    cfgPanelSwapRB ? ", R/B swapped" : "", cfgPanelClkPhase ? ", clock phase inverted" : "");
+
+  canvas = new GFXcanvas16(panelW, panelH);
+  rowCanvas = new GFXcanvas16(panelW, 8);
 
   dma_display = new MatrixPanel_I2S_DMA(mxconfig);
   dma_display->begin();
@@ -49,8 +71,8 @@ void setupMatrix() {
   textColor = 0xFFFF; // white, RGB565
   // Real CP437 glyph indices for bytes >= 176 (Adafruit GFX's default keeps
   // an old off-by-one there); displayText() emits CP437.
-  canvas.cp437(true);
-  rightColCanvas.cp437(true);
+  canvas->cp437(true);
+  rowCanvas->cp437(true);
 }
 
 void setupMDNS() {
@@ -91,7 +113,7 @@ void setupWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     consoleLog.printf("\nConnected. IP: %s\n", WiFi.localIP().toString().c_str());
     lineCity = "READY " + WiFi.localIP().toString();
-    scrollXCity = PANEL_RES_X;
+    scrollXCity = layout.city.regionW;
   } else {
     consoleLog.println("\nWiFi connect timed out after 30s -- continuing boot, loop() will keep retrying");
   }

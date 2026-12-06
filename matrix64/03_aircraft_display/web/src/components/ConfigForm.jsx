@@ -4,8 +4,10 @@ import Autocomplete from '@mui/material/Autocomplete';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
+import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
 import { postConfig } from '../api.js';
 import { labelForZone, listTimeZones, offsetStringForZone } from '../timezones.js';
 
@@ -16,6 +18,15 @@ function fmtOffset(sec) {
   const m = Math.floor((a % 3600) / 60);
   return `${sign}${h}:${m < 10 ? '0' : ''}${m}`;
 }
+
+// Waveshare panels this firmware has a layout for. Pitch (2-5mm), GOB and
+// flexible PCBs don't matter to the firmware -- only the pixel count does.
+const PANELS = [
+  { value: '64x64', label: '64x64 (P2, P2.5, P3, P3 flexible)' },
+  { value: '64x32', label: '64x32 (P2.5, P3, P4, P5)' },
+  { value: '80x40', label: '80x40 (P4)' },
+  { value: '96x48', label: '96x48 (P2.5 flexible)' },
+];
 
 const EMPTY_FORM = {
   hostname: '',
@@ -28,6 +39,15 @@ const EMPTY_FORM = {
   nightStart: '',
   nightEnd: '',
   ntpServer: '',
+  rareEnabled: false,
+  rareTypes: '',
+  rareFirstType: true,
+  rareFirstReg: false,
+  panel: '64x64',
+  panelDriver: 'auto',
+  panelDecoder: 'standard',
+  panelSwapRB: false,
+  panelClkPhase: false,
 };
 
 export default function ConfigForm({ status }) {
@@ -55,6 +75,15 @@ export default function ConfigForm({ status }) {
       nightStart: status.nightStartHour,
       nightEnd: status.nightEndHour,
       ntpServer: status.ntpServer,
+      rareEnabled: status.rareEnabled ?? false,
+      rareTypes: (status.rareTypes ?? '').replaceAll(',', ', '),
+      rareFirstType: status.rareFirstType ?? true,
+      rareFirstReg: status.rareFirstReg ?? false,
+      panel: status.panel ?? '64x64',
+      panelDriver: status.panelDriver ?? 'auto',
+      panelDecoder: status.panelDecoder ?? 'standard',
+      panelSwapRB: status.panelSwapRB ?? false,
+      panelClkPhase: status.panelClkPhase ?? false,
     });
   }, [status]);
 
@@ -92,11 +121,22 @@ export default function ConfigForm({ status }) {
       nightStart: form.nightStart,
       nightEnd: form.nightEnd,
       ntpServer: form.ntpServer,
+      // Firmware before 1.5.0 ignores these.
+      rareEnabled: form.rareEnabled,
+      rareTypes: form.rareTypes,
+      rareFirstType: form.rareFirstType,
+      rareFirstReg: form.rareFirstReg,
+      // Firmware before 1.6.0 ignores these.
+      panel: form.panel,
+      panelDriver: form.panelDriver,
+      panelDecoder: form.panelDecoder,
+      panelSwapRB: form.panelSwapRB,
+      panelClkPhase: form.panelClkPhase,
     })
       .then((r) =>
         setSaveStatus({
           severity: 'success',
-          text: r?.rebootRequired ? 'Saved. Reboot the board (System tab) to apply the hostname/timezone/NTP change.' : 'Saved.',
+          text: r?.rebootRequired ? 'Saved. Reboot the board (System tab) to apply the hostname/timezone/NTP/panel change.' : 'Saved.',
         }),
       )
       .catch((err) => {
@@ -221,6 +261,95 @@ export default function ConfigForm({ status }) {
             sx={{ width: 140 }}
           />
         </Stack>
+      </Stack>
+
+      <Stack spacing={1}>
+        <FormControlLabel
+          control={<Checkbox checked={form.rareEnabled} onChange={set('rareEnabled')} />}
+          label="Rare-aircraft alerts"
+        />
+        <TextField
+          label="Watched aircraft types"
+          size="small"
+          multiline
+          maxRows={3}
+          placeholder="A388, B748, C5M"
+          value={form.rareTypes}
+          onChange={set('rareTypes')}
+          disabled={!form.rareEnabled}
+          {...fieldProps('rareTypes', 'ICAO type codes, comma-separated (up to 16)')}
+        />
+        <FormControlLabel
+          control={<Checkbox checked={form.rareFirstType} onChange={set('rareFirstType')} disabled={!form.rareEnabled} />}
+          label="Also a type the board has never seen before"
+        />
+        <FormControlLabel
+          control={<Checkbox checked={form.rareFirstReg} onChange={set('rareFirstReg')} disabled={!form.rareEnabled} />}
+          label="Also a registration never seen before (frequent at first)"
+        />
+        <Typography variant="caption" color="text.secondary">
+          A rare aircraft gets a gold border and twice the time on the panel. An emergency squawk takes precedence.
+        </Typography>
+      </Stack>
+
+      <Stack spacing={1.5}>
+        <Typography variant="subtitle2">LED panel</Typography>
+        <TextField
+          select
+          label="Panel"
+          size="small"
+          value={form.panel}
+          onChange={set('panel')}
+          {...fieldProps(
+            'panel',
+            status?.panelWidth ? `running at ${status.panelWidth}x${status.panelHeight}; reboot to apply a change` : 'reboot to apply',
+          )}
+        >
+          {PANELS.map((p) => (
+            <MenuItem key={p.value} value={p.value}>
+              {p.label}
+            </MenuItem>
+          ))}
+        </TextField>
+        <Stack direction="row" spacing={1}>
+          <TextField
+            select
+            label="Driver chip"
+            size="small"
+            value={form.panelDriver}
+            onChange={set('panelDriver')}
+            {...fieldProps('panelDriver')}
+            sx={{ flex: 1 }}
+          >
+            <MenuItem value="auto">Auto (FM6126A on 64x64)</MenuItem>
+            <MenuItem value="shiftreg">Plain shift register</MenuItem>
+            <MenuItem value="fm6126a">FM6126A</MenuItem>
+          </TextField>
+          <TextField
+            select
+            label="Row decoder"
+            size="small"
+            value={form.panelDecoder}
+            onChange={set('panelDecoder')}
+            {...fieldProps('panelDecoder')}
+            sx={{ flex: 1 }}
+          >
+            <MenuItem value="standard">Standard (74HC138)</MenuItem>
+            <MenuItem value="sm5368">SM5368 (96x48 V2)</MenuItem>
+          </TextField>
+        </Stack>
+        <FormControlLabel
+          control={<Checkbox checked={form.panelSwapRB} onChange={set('panelSwapRB')} />}
+          label="Swap red and blue"
+        />
+        <FormControlLabel
+          control={<Checkbox checked={form.panelClkPhase} onChange={set('panelClkPhase')} />}
+          label="Invert clock phase (image shifted by a pixel)"
+        />
+        <Typography variant="caption" color="text.secondary">
+          All apply on reboot. Blank, garbled or banded output usually means the driver chip or row decoder; wrong
+          colours mean the red/blue swap. The README has a table of known settings per panel.
+        </Typography>
       </Stack>
 
       <Stack direction="row" spacing={2} alignItems="center">

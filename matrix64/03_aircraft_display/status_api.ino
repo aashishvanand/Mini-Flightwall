@@ -87,6 +87,20 @@ void handleStatus() {
   doc["nightStartHour"] = cfgNightStartHour;
   doc["nightEndHour"] = cfgNightEndHour;
   doc["ntpServer"] = cfgNtpServer;
+  doc["rareEnabled"] = cfgRare.enabled;
+  doc["rareTypes"] = cfgRare.types.c_str();
+  doc["rareFirstType"] = cfgRare.firstType;
+  doc["rareFirstReg"] = cfgRare.firstReg;
+  // panel* are the saved settings (applied at boot); panelWidth/panelHeight
+  // are what the panel is running at right now.
+  doc["panel"] = mfw::panelSpec(cfgPanel).name;
+  doc["panelDriver"] = mfw::panelDriverName(cfgPanelDriver);
+  doc["panelDecoder"] = mfw::panelDecoderName(cfgPanelDecoder);
+  doc["panelSwapRB"] = cfgPanelSwapRB;
+  doc["panelClkPhase"] = cfgPanelClkPhase;
+  doc["panelWidth"] = panelW;
+  doc["panelHeight"] = panelH;
+  doc["rareShowing"] = playlistIndex >= 0 && entryRare(playlist[playlistIndex]);
   // Surfaced in the admin console so the default-credentials warning isn't
   // serial-log-only (see setupServer()'s boot-time log line) -- most people
   // never look at USB serial once a board is deployed, so that log line
@@ -99,6 +113,8 @@ void handleStatus() {
   nowShowing.replace(String(GLYPH_DESCEND), "v");
   doc["nowShowing"] = nowShowing.length() ? asciiOnly(nowShowing) : "(clock)";
   doc["route"] = lineIata.length() ? asciiOnly(lineIata) : "";
+  doc["playlistSize"] = playlistCount;          // aircraft in the last push (1.5.0+)
+  doc["playlistIndex"] = playlistIndex;        // which one is on screen, 0-based; -1 = none
   String out;
   serializeJson(doc, out);
   server.send(200, "application/json", out);

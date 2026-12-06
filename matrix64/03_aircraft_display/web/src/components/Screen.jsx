@@ -4,11 +4,11 @@ import Box from '@mui/material/Box';
 const SCREENSHOT_POLL_MS = 1000;
 
 // The bezel-framed live panel view -- polls /debug/screenshot.bmp, which is
-// a BMP dump of the exact frame the physical 64x64 panel is showing right
+// a BMP dump of the exact frame the physical panel is showing right
 // now, no camera needed. The next frame is only requested once the previous
 // one has loaded (or failed), so a slow board never piles up requests, and
 // polling pauses while the tab is hidden.
-export default function Screen() {
+export default function Screen({ width = 64, height = 64 }) {
   const [src, setSrc] = useState(null);
   const timer = useRef(null);
 
@@ -59,10 +59,9 @@ export default function Screen() {
           item the <img> gets stretched to fill the row's cross-axis size
           (flex's default align-items: stretch), which fights its own
           aspect-ratio and renders it non-square. The wrapper is the flex
-          item instead; the image just fills it. The panel is a fixed
-          64x64 (PANEL_RES_X/Y in the firmware), so this is always a
-          square regardless of viewport width. */}
-      <Box sx={{ width: '100%', maxWidth: 480, aspectRatio: '1 / 1', position: 'relative' }}>
+          item instead; the image just fills it. The ratio is the panel's
+          own (status panelWidth/panelHeight: 64x64, 64x32, 80x40, 96x48). */}
+      <Box sx={{ width: '100%', maxWidth: 480, aspectRatio: `${width} / ${height}`, position: 'relative' }}>
         {src && <Box
           component="img"
           src={src}

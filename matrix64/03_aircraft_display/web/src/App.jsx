@@ -8,6 +8,7 @@ import Chip from '@mui/material/Chip';
 import Container from '@mui/material/Container';
 import CssBaseline from '@mui/material/CssBaseline';
 import DashboardIcon from '@mui/icons-material/Dashboard';
+import HistoryIcon from '@mui/icons-material/History';
 import IconButton from '@mui/material/IconButton';
 import MemoryIcon from '@mui/icons-material/Memory';
 import Stack from '@mui/material/Stack';
@@ -28,6 +29,7 @@ import useColorMode from './useColorMode.js';
 
 // The Dashboard is in the main bundle; the other tabs load on first use.
 const ConfigForm = lazy(() => import('./components/ConfigForm.jsx'));
+const HistoryTab = lazy(() => import('./components/HistoryTab.jsx'));
 const LogViewer = lazy(() => import('./components/LogViewer.jsx'));
 const SystemTab = lazy(() => import('./components/SystemTab.jsx'));
 const WifiScan = lazy(() => import('./components/WifiScan.jsx'));
@@ -36,6 +38,7 @@ const STATUS_POLL_MS = 3000;
 
 const TABS = [
   { label: 'Dashboard', icon: <DashboardIcon fontSize="small" />, Component: Dashboard, needsStatus: true },
+  { label: 'History', icon: <HistoryIcon fontSize="small" />, Component: HistoryTab, needsStatus: true },
   { label: 'WiFi', icon: <WifiIcon fontSize="small" />, Component: WifiScan },
   { label: 'Config', icon: <TuneIcon fontSize="small" />, Component: ConfigForm, needsStatus: true },
   { label: 'System', icon: <MemoryIcon fontSize="small" />, Component: SystemTab, needsStatus: true },

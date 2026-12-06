@@ -5,34 +5,31 @@
 // and globals. Pure logic lives in logic.h (host-tested in tests/firmware/).
 
 void resetAllScrollPositions() {
-  scrollXAirline = PANEL_RES_X;
-  scrollXFlightAlt = PANEL_RES_X;
-  // These two scroll within the narrower rightColCanvas, not the full
-  // panel, so they should re-enter from just off ITS right edge.
-  scrollXMake = RIGHT_COL_AVAIL;
-  scrollXModelShort = RIGHT_COL_AVAIL;
-  scrollXTail = RIGHT_COL_AVAIL;
-  scrollXIata = PANEL_RES_X;
-  scrollXCity = PANEL_RES_X;
+  // Each row re-enters from just off the right edge of its own region (the
+  // column beside the logo is narrower than the panel).
+  scrollXAirline = layout.airline.regionW;
+  scrollXFlightAlt = layout.flightAlt.regionW;
+  scrollXMake = layout.make.regionW;
+  scrollXModelShort = layout.model.regionW;
+  scrollXTail = layout.tail.regionW;
+  scrollXIata = panelW;
+  scrollXCity = layout.city.regionW;
 }
 
-// Decodes the push's iconData (24x24 little-endian RGB565, base64) straight
-// into iconBuf. mbedtls refuses to write past ICON_BYTES (anything that
-// decodes larger is MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL), and hasIcon is
-// only set for an exact ICON_BYTES result -- so truncated, oversized or
-// garbage data blanks the icon slot instead of showing part of one.
-void loadIcon(const char *b64) {
-  hasIcon = false;
-  if (!b64 || !*b64) return;
+// Decodes a push's iconData (24x24 little-endian RGB565, base64) into `dst`
+// (ICON_BYTES). mbedtls refuses to write past ICON_BYTES (anything that
+// decodes larger is MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL), and the result only
+// counts for an exact ICON_BYTES decode -- so truncated, oversized or garbage
+// data blanks the icon slot instead of showing part of one.
+bool decodeIcon(const char *b64, uint16_t *dst) {
+  if (!b64 || !*b64) return false;
   size_t outLen = 0;
-  int rc = mbedtls_base64_decode((unsigned char *)iconBuf, ICON_BYTES, &outLen,
+  int rc = mbedtls_base64_decode((unsigned char *)dst, ICON_BYTES, &outLen,
                                  (const unsigned char *)b64, strlen(b64));
-  if (rc == 0 && outLen == ICON_BYTES) {
-    hasIcon = true;
-  } else {
-    consoleLog.printf("Push: bad iconData (mbedtls rc %d, %u bytes, expected %d) -- icon area will be blank\n",
-                      rc, (unsigned)outLen, ICON_BYTES);
-  }
+  if (rc == 0 && outLen == ICON_BYTES) return true;
+  consoleLog.printf("Push: bad iconData (mbedtls rc %d, %u bytes, expected %d) -- icon area will be blank\n",
+                    rc, (unsigned)outLen, ICON_BYTES);
+  return false;
 }
 
 // A payload string as display text: UTF-8 converted to the font's CP437
@@ -53,38 +50,30 @@ void setLine(String &line, const String &value, int &scrollX, int scrollStart) {
   line = value;
 }
 
-void handleDisplay() {
-  addSecurityHeaders();
-  if (server.method() != HTTP_POST) {
-    server.send(405, "application/json", "{\"error\":\"use POST\"}");
-    return;
-  }
-  if (server.clientContentLength() > MAX_DISPLAY_BODY || server.arg("plain").length() > MAX_DISPLAY_BODY) {
-    server.send(413, "application/json", "{\"error\":\"payload too large\"}");
-    return;
-  }
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, server.arg("plain"));
-  if (err || !doc.is<JsonObject>()) {
-    server.send(400, "application/json", "{\"error\":\"bad json\"}");
-    return;
-  }
-
-  String flight = displayText(doc["flight"], MAX_FLIGHT);
-  loadIcon(doc["iconData"].as<const char *>());
-  String originCode = displayText(doc["originCode"], MAX_CODE);
-  String destCode = displayText(doc["destCode"], MAX_CODE);
-  String originCity = displayText(doc["originCity"], MAX_CITY);
-  String destCity = displayText(doc["destCity"], MAX_CITY);
-  long altitudeFt = doc["altitudeFt"].is<float>() ? constrain(doc["altitudeFt"].as<long>(), 0L, 99999L) : -1;
-  long speedKt = doc["speedKt"].is<float>() ? constrain(doc["speedKt"].as<long>(), 0L, 9999L) : -1;
+// One aircraft object (a bare push, or one element of "aircraft") into
+// display-ready lines. False if there's nothing worth a slot.
+bool parseEntry(JsonObjectConst o, PlaylistEntry &e) {
+  String flight = displayText(o["flight"], MAX_FLIGHT);
+  e.hasIcon = decodeIcon(o["iconData"].as<const char *>(), e.icon);
+  String originCode = displayText(o["originCode"], MAX_CODE);
+  String destCode = displayText(o["destCode"], MAX_CODE);
+  String originCity = displayText(o["originCity"], MAX_CITY);
+  String destCity = displayText(o["destCity"], MAX_CITY);
+  long altitudeFt = o["altitudeFt"].is<float>() ? constrain(o["altitudeFt"].as<long>(), 0L, 99999L) : -1;
+  long speedKt = o["speedKt"].is<float>() ? constrain(o["speedKt"].as<long>(), 0L, 9999L) : -1;
   // A real vertical rate can legitimately be 0 (level flight), so unlike
   // altitudeFt/speedKt above this can't use a "-1 means missing" sentinel --
   // check the JSON type directly instead.
-  bool hasVerticalRate = doc["verticalRateFpm"].is<long>();
-  long verticalRateFpm = hasVerticalRate ? (long)doc["verticalRateFpm"] : 0;
+  bool hasVerticalRate = o["verticalRateFpm"].is<long>();
+  long verticalRateFpm = hasVerticalRate ? (long)o["verticalRateFpm"] : 0;
+
+  // Emergency squawk (7500/7600/7700; n8n sends no other codes): the code
+  // leads the flight row, which drawAircraft() also draws red.
+  const char *squawk = o["squawk"].as<const char *>();
+  e.emergency = mfw::isEmergencySquawk(squawk);
 
   String flightAlt = flight;
+  if (e.emergency) flightAlt = flightAlt.length() ? String(squawk) + " " + flightAlt : String(squawk);
   if (altitudeFt >= 0) {
     if (flightAlt.length()) flightAlt += "   ";
     flightAlt += String(altitudeFt) + "ft";
@@ -104,24 +93,175 @@ void handleDisplay() {
 
   bool haveRoute = originCode.length() && destCode.length();
   String city = (originCity.length() && destCity.length()) ? (originCity + " -> " + destCity) : "";
-  String airline = displayText(doc["airline"], MAX_AIRLINE);
+  // ETA rides on the city row (it always scrolls, so this costs no layout):
+  // "Changi -> Soekarno-Hatta   lands ~1h 23m".
+  long etaMin = o["etaMin"].is<long>() ? constrain(o["etaMin"].as<long>(), 0L, 1440L) : -1;
+  if (etaMin >= 0) {
+    String eta = String("lands ") + mfw::formatEta(etaMin).c_str();
+    city = city.length() ? city + "   " + eta : eta;
+  }
+  String airline = displayText(o["airline"], MAX_AIRLINE);
   if (airline.length() == 0 && flightAlt.length() == 0 && city.length() == 0) {
     flightAlt = flight; // fallback if the payload was nearly empty
   }
 
-  setLine(lineAirline, airline, scrollXAirline, PANEL_RES_X);
-  setLine(lineFlightAlt, flightAlt, scrollXFlightAlt, PANEL_RES_X);
-  setLine(lineMake, displayText(doc["make"], MAX_MAKE), scrollXMake, RIGHT_COL_AVAIL);
-  setLine(lineModelShort, displayText(doc["modelShort"], MAX_MODEL), scrollXModelShort, RIGHT_COL_AVAIL);
-  setLine(lineTail, displayText(doc["tail"], MAX_TAIL), scrollXTail, RIGHT_COL_AVAIL);
-  setLine(lineIata, haveRoute ? (originCode + ">" + destCode) : "", scrollXIata, PANEL_RES_X);
-  setLine(lineCity, city, scrollXCity, PANEL_RES_X);
-  routeOrigin = haveRoute ? originCode : "";
-  routeDest = haveRoute ? destCode : "";
-  routeProgress = doc["progress"].is<float>() ? constrain(doc["progress"].as<float>(), 0.0f, 1.0f) : -1;
+  e.id = displayText(o["id"], MAX_ID);
+  if (e.id.length() == 0) e.id = flight;
+  e.airline = airline;
+  e.flightAlt = flightAlt;
+  e.make = displayText(o["make"], MAX_MAKE);
+  e.modelShort = displayText(o["modelShort"], MAX_MODEL);
+  e.tail = displayText(o["tail"], MAX_TAIL);
+  e.iata = haveRoute ? (originCode + ">" + destCode) : "";
+  e.city = city;
+  e.origin = haveRoute ? originCode : "";
+  e.dest = haveRoute ? destCode : "";
+  e.progress = o["progress"].is<float>() ? constrain(o["progress"].as<float>(), 0.0f, 1.0f) : -1;
+  e.overhead = o["overhead"].is<bool>() && o["overhead"].as<bool>();
+  e.overheadCued = false;
+  e.newType = false;
+  e.newReg = false;
+  auto raw = [&](const char *key, size_t maxBytes) {
+    return String(mfw::utf8Truncate(o[key].as<const char *>(), maxBytes).c_str());
+  };
+  e.hFlight = raw("flight", 16);
+  e.hAirline = raw("airline", 64);
+  e.hOrigin = haveRoute ? raw("originCode", 8) : "";
+  e.hDest = haveRoute ? raw("destCode", 8) : "";
+  e.hType = raw("modelShort", 12);
+  e.hReg = raw("tail", 12);
+  return e.airline.length() || e.flightAlt.length() || e.city.length() || e.make.length() ||
+         e.modelShort.length() || e.tail.length() || e.iata.length();
+}
+
+// Puts playlist[i] on screen. sameAircraft (the 30s re-push of what's already
+// showing) keeps every line's scroll position; a different aircraft starts
+// every line fresh.
+void showEntry(int i, bool sameAircraft) {
+  if (i < 0 || i >= playlistCount) return;
+  PlaylistEntry &e = playlist[i];
+  // Smaller panels fold rows together (see mfw::layoutFor()).
+  String model = layout.modelWithTail ? String(mfw::joinText(e.modelShort.c_str(), e.tail.c_str(), " ").c_str())
+                                      : e.modelShort;
+  String city = layout.airlineInCity ? String(mfw::joinText(e.airline.c_str(), e.city.c_str(), "   ").c_str())
+                                     : e.city;
+  if (!sameAircraft) {
+    resetAllScrollPositions();
+    lineAirline = e.airline;
+    lineFlightAlt = e.flightAlt;
+    lineMake = e.make;
+    lineModelShort = model;
+    lineTail = e.tail;
+    lineIata = e.iata;
+    lineCity = city;
+  } else {
+    setLine(lineAirline, e.airline, scrollXAirline, layout.airline.regionW);
+    setLine(lineFlightAlt, e.flightAlt, scrollXFlightAlt, layout.flightAlt.regionW);
+    setLine(lineMake, e.make, scrollXMake, layout.make.regionW);
+    setLine(lineModelShort, model, scrollXModelShort, layout.model.regionW);
+    setLine(lineTail, e.tail, scrollXTail, layout.tail.regionW);
+    setLine(lineIata, e.iata, scrollXIata, panelW);
+    setLine(lineCity, city, scrollXCity, layout.city.regionW);
+  }
+  flightEmergency = e.emergency;
+  routeOrigin = e.origin;
+  routeDest = e.dest;
+  routeProgress = e.progress;
+  hasIcon = e.hasIcon;
+  if (hasIcon) {
+    if (layout.iconSize == 16) mfw::downscaleIcon24to16(e.icon, iconBuf);
+    else memcpy(iconBuf, e.icon, ICON_BYTES);
+  }
+  if (e.overhead && !e.overheadCued) {
+    e.overheadCued = true;
+    overheadCueActive = true;
+    overheadCueStartMs = millis();
+  }
+  playlistIndex = i;
+}
+
+// Rare-aircraft highlight for an entry, per the Config tab (cfgRare).
+bool entryRare(const PlaylistEntry &e) {
+  return mfw::isRare(cfgRare, e.hType.c_str(), e.newType, e.newReg);
+}
+
+// Called from loop() before each redraw: next entry once the slot is used up
+// (a rare aircraft's slot is twice as long).
+void advancePlaylistIfDue() {
+  unsigned long slot = mfw::playlistSlotMs(PLAYLIST_SLOT_MS, playlistIndex >= 0 && entryRare(playlist[playlistIndex]));
+  if (!mfw::playlistShouldAdvance(millis() - playlistShownAt, slot, playlistCount, playlistHold)) return;
+  showEntry(mfw::playlistNextIndex(playlistIndex, playlistCount), false);
+  playlistShownAt = millis();
+}
+
+void handleDisplay() {
+  addSecurityHeaders();
+  if (server.method() != HTTP_POST) {
+    server.send(405, "application/json", "{\"error\":\"use POST\"}");
+    return;
+  }
+  if (server.clientContentLength() > MAX_DISPLAY_BODY || server.arg("plain").length() > MAX_DISPLAY_BODY) {
+    server.send(413, "application/json", "{\"error\":\"payload too large\"}");
+    return;
+  }
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err || !doc.is<JsonObject>()) {
+    server.send(400, "application/json", "{\"error\":\"bad json\"}");
+    return;
+  }
+
+  // {"aircraft": [ {...}, ... ]} or, as before 1.5.0, one bare aircraft object.
+  int staged = 0;
+  JsonArrayConst list = doc["aircraft"].as<JsonArrayConst>();
+  if (!list.isNull()) {
+    for (JsonVariantConst v : list) {
+      if (staged >= MAX_PLAYLIST) break;
+      if (v.is<JsonObjectConst>() && parseEntry(v.as<JsonObjectConst>(), stagedPlaylist[staged])) staged++;
+    }
+  } else if (parseEntry(doc.as<JsonObjectConst>(), stagedPlaylist[0])) {
+    staged = 1;
+  }
 
   lastDisplayPush = millis(); // see STALE_TIMEOUT_MS in loop()
-  server.send(200, "application/json", "{\"ok\":true}");
+  if (staged == 0) {
+    // Nothing showable (an empty list, or entries with no content): same as
+    // a clear, so the panel doesn't keep an aircraft that has left.
+    clearAircraftState();
+    server.send(200, "application/json", "{\"ok\":true,\"entries\":0}");
+    return;
+  }
+
+  String showingId = playlistIndex >= 0 ? playlist[playlistIndex].id : "";
+  std::vector<std::string> ids;
+  std::vector<bool> emergency;
+  for (int i = 0; i < staged; i++) {
+    PlaylistEntry &n = stagedPlaylist[i];
+    ids.push_back(n.id.c_str());
+    emergency.push_back(n.emergency);
+    // Carry this pass's blink over from the old list, so the re-push doesn't re-blink.
+    for (int j = 0; j < playlistCount; j++) {
+      if (playlist[j].id == n.id) {
+        n.overheadCued = mfw::carryOverheadCued(true, playlist[j].overhead, playlist[j].overheadCued, n.overhead);
+        n.newType = playlist[j].newType;  // "first ever" holds for the whole pass
+        n.newReg = playlist[j].newReg;
+        break;
+      }
+    }
+  }
+  int next = mfw::playlistIndexAfterPush(ids, emergency, showingId.c_str());
+  bool sameAircraft = showingId.length() && ids[next] == showingId.c_str();
+
+  for (int i = 0; i < staged; i++) playlist[i] = stagedPlaylist[i];
+  playlistCount = staged;
+  playlistHold = mfw::playlistHolding(emergency);
+  showEntry(next, sameAircraft);
+  if (!sameAircraft) playlistShownAt = millis();
+  recordSightings();
+
+  char reply[40];
+  snprintf(reply, sizeof(reply), "{\"ok\":true,\"entries\":%d}", staged);
+  server.send(200, "application/json", reply);
 }
 
 // Resets aircraft-display state back to "nothing to show" (falls back to
@@ -135,6 +275,11 @@ void clearAircraftState() {
   routeProgress = -1;
   lineAirline = "";
   lineFlightAlt = "";
+  flightEmergency = false;
+  overheadCueActive = false;
+  playlistCount = 0;
+  playlistIndex = -1;
+  playlistHold = false;
   lineMake = "";
   lineModelShort = "";
   lineTail = "";
@@ -153,10 +298,10 @@ void handleClear() {
   // handleStatus() would misreport "none yet this boot" on a healthy board.
   lastDisplayPush = millis();
   clearAircraftState();
-  canvas.fillScreen(0);
+  canvas->fillScreen(0);
   dma_display->flipDMABuffer();
   delay(1000 / dma_display->calculated_refresh_rate);
-  dma_display->drawRGBBitmap(0, 0, canvas.getBuffer(), PANEL_RES_X, PANEL_RES_Y);
+  dma_display->drawRGBBitmap(0, 0, canvas->getBuffer(), panelW, panelH);
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -223,5 +368,5 @@ void sendBmp(const uint16_t *pixels, int w, int h) {
 // what's on the panel, no photographing needed.
 void handleScreenshot() {
   addSecurityHeaders();
-  sendBmp(canvas.getBuffer(), PANEL_RES_X, PANEL_RES_Y);
+  sendBmp(canvas->getBuffer(), panelW, panelH);
 }

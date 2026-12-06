@@ -86,6 +86,12 @@ void handleConfig() {
   cur.nightStart = cfgNightStartHour;
   cur.nightEnd = cfgNightEndHour;
   cur.ntpServer = cfgNtpServer.c_str();
+  cur.rare = cfgRare;
+  cur.panel = cfgPanel;
+  cur.panelDriver = cfgPanelDriver;
+  cur.panelDecoder = cfgPanelDecoder;
+  cur.panelSwapRB = cfgPanelSwapRB;
+  cur.panelClkPhase = cfgPanelClkPhase;
 
   mfw::ConfigResult r = mfw::applyConfigUpdate(
     [](const char *key, std::string *value) {
@@ -118,11 +124,28 @@ void handleConfig() {
   if (n.nightStart != cur.nightStart) { cfgNightStartHour = n.nightStart; prefs.putUChar("nightStart", cfgNightStartHour); }
   if (n.nightEnd != cur.nightEnd) { cfgNightEndHour = n.nightEnd; prefs.putUChar("nightEnd", cfgNightEndHour); }
   if (n.ntpServer != cur.ntpServer) { cfgNtpServer = n.ntpServer.c_str(); prefs.putString("ntpServer", cfgNtpServer); }
+  if (n.rare.enabled != cur.rare.enabled) prefs.putBool("rareOn", n.rare.enabled);
+  if (n.rare.types != cur.rare.types) prefs.putString("rareTypes", n.rare.types.c_str());
+  if (n.rare.firstType != cur.rare.firstType) prefs.putBool("rareNewType", n.rare.firstType);
+  if (n.rare.firstReg != cur.rare.firstReg) prefs.putBool("rareNewReg", n.rare.firstReg);
+  cfgRare = n.rare;
+  // Panel settings are saved now and used by setupMatrix() on the next boot;
+  // until then the panel keeps running as it started (panelW/panelH).
+  if (n.panel != cur.panel) prefs.putString("panel", mfw::panelSpec(n.panel).name);
+  if (n.panelDriver != cur.panelDriver) prefs.putString("panelDriver", mfw::panelDriverName(n.panelDriver));
+  if (n.panelDecoder != cur.panelDecoder) prefs.putString("panelDecoder", mfw::panelDecoderName(n.panelDecoder));
+  if (n.panelSwapRB != cur.panelSwapRB) prefs.putBool("panelSwapRB", n.panelSwapRB);
+  if (n.panelClkPhase != cur.panelClkPhase) prefs.putBool("panelClkPhase", n.panelClkPhase);
+  cfgPanel = n.panel;
+  cfgPanelDriver = n.panelDriver;
+  cfgPanelDecoder = n.panelDecoder;
+  cfgPanelSwapRB = n.panelSwapRB;
+  cfgPanelClkPhase = n.panelClkPhase;
 
   applyBrightnessForTime(); // pick up any brightness/night-mode change immediately, night-window-aware
 
   doc["ok"] = true;
-  doc["rebootRequired"] = r.rebootRequired; // hostname, timezone override and NTP server apply on reboot
+  doc["rebootRequired"] = r.rebootRequired; // hostname, timezone override, NTP server and panel apply on reboot
   String out;
   serializeJson(doc, out);
   server.send(200, "application/json", out);
@@ -157,6 +180,8 @@ void setupServer() {
   server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
   server.on("/api/display", HTTP_POST, handleDisplay);
   server.on("/api/clear", HTTP_POST, handleClear);
+  server.on("/api/history", HTTP_GET, handleHistory);
+  server.on("/api/history/clear", HTTP_POST, handleHistoryClear);
   server.on("/debug/screenshot.bmp", HTTP_GET, handleScreenshot);
   // Everything else (the SPA's hashed JS/CSS bundle under /assets/, any
   // future static file) falls through to the same FATFS-backed handler.
