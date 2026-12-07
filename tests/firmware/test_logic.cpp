@@ -455,6 +455,38 @@ static void panels() {
   CHECK(r.errors.size() == 1 && r.errors[0].first == "panelDriver");
 }
 
+static void wifiSetup() {
+  CHECK(isValidSsid("Home"));
+  CHECK(isValidSsid(std::string(32, 'a')));
+  CHECK(!isValidSsid(""));
+  CHECK(!isValidSsid(std::string(33, 'a')));
+  CHECK(isValidWifiPassword(""));
+  CHECK(isValidWifiPassword("12345678"));
+  CHECK(isValidWifiPassword(std::string(63, 'x')));
+  CHECK(isValidWifiPassword(std::string(64, 'a')));   // hex PSK
+  CHECK(!isValidWifiPassword(std::string(64, 'z')));  // 64 chars must be hex
+  CHECK(!isValidWifiPassword("1234567"));
+  CHECK(!isValidWifiPassword("tab\there!"));
+  CHECK(isValidAdminUser("admin"));
+  for (const char *bad : {"", "a b", "a:b"}) CHECK(!isValidAdminUser(bad));
+  CHECK(!isValidAdminUser(std::string(33, 'a')));
+  CHECK(isValidAdminPassword("correct horse"));
+  for (const char *bad : {"", "short", "changeme"}) CHECK(!isValidAdminPassword(bad));
+  CHECK(!isValidAdminPassword(std::string(65, 'a')));
+  CHECK(setupApSsid(0x1a, 0x2b) == "MFW-1A2B");
+  uint32_t seq = 0;
+  std::string pw = makeApPassword([&] { return seq++; });
+  CHECK(pw == "abcdefgh");
+  uint32_t calls = 0;  // values in the biased tail are skipped, not folded
+  pw = makeApPassword([&] { return calls++ == 0 ? UINT32_MAX : 3u; });
+  CHECK(pw == "dddddddd" && calls == 9);
+  CHECK(validateSetup("Home", "12345678", "admin", "correct horse", true).empty());
+  CHECK(validateSetup("Home", "12345678", "", "", false).empty());  // WiFi only, admin already set
+  auto e = validateSetup("", "short", "admin", "", true);
+  CHECK(e.size() == 3 && e[0].first == "ssid" && e[1].first == "password" && e[2].first == "adminPassword");
+  CHECK(validateSetup("Home", "", "a:b", "correct horse", false).size() == 1);  // changing admin: user checked too
+}
+
 int main() {
   versions();
   offsets();
@@ -471,6 +503,7 @@ int main() {
   history();
   rare();
   panels();
+  wifiSetup();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

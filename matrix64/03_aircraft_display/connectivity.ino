@@ -89,14 +89,22 @@ void setupMDNS() {
 }
 
 void setupWiFi() {
+  // Credentials are ours (NVS "mf", see setup.ino), not the WiFi driver's
+  // own saved-config copy.
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(cfgHostname.c_str()); // must be set before begin() to take effect
   // The WiFi driver reconnects on its own after a drop; loop() only nudges it
   // with WiFi.reconnect() on a slow backoff (see wifiRetryMs) in case it
   // gave up.
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  consoleLog.printf("Connecting to %s", WIFI_SSID);
+  if (wifiSsid.isEmpty()) {
+    consoleLog.println("WiFi: no network configured -- starting the setup hotspot");
+    startSetupAp();
+    return;
+  }
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  consoleLog.printf("Connecting to %s", wifiSsid.c_str());
   // Bounded, not infinite: setupWatchdog() runs before this (see setup()),
   // and an AP that's simply down would otherwise spin here forever with
   // nothing feeding the watchdog -- exactly the kind of hang it exists to
@@ -116,6 +124,10 @@ void setupWiFi() {
     scrollXCity = layout.city.regionW;
   } else {
     consoleLog.println("\nWiFi connect timed out after 30s -- continuing boot, loop() will keep retrying");
+    // Wrong password, new router, moved house: open the setup hotspot too,
+    // so the network can be changed without a USB cable. It closes again
+    // once the board is back on WiFi (serviceSetupAp()).
+    startSetupAp();
   }
 }
 
@@ -212,6 +224,18 @@ bool fetchTimezoneOffset(long *offsetSec) {
 // first succeeds, so we don't need to block setup() waiting for it.
 void setupNTP() {
   long offsetSec = TIMEZONE_OFFSET_SEC_FALLBACK;
+  if (WiFi.status() != WL_CONNECTED) {
+    // Setup hotspot / WiFi down: no lookup or sync wait (both would just time
+    // out). SNTP syncs by itself once WiFi is up, and the auto offset is
+    // marked due so refreshTimezoneIfDue() resolves it then.
+    if (cfgTzOverrideEnabled) offsetSec = cfgTzOverrideOffsetSec;
+    tzSource = cfgTzOverrideEnabled ? "manual" : "fallback";
+    activeTzOffsetSec = offsetSec;
+    lastTzResolve = millis() - TZ_REFRESH_MS;
+    configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
+    consoleLog.println("NTP: no WiFi yet -- the clock syncs once connected");
+    return;
+  }
   if (cfgTzOverrideEnabled) {
     // Manual override set via the admin page (POST /api/config) -- skip the
     // IP-geolocation lookup entirely rather than have it silently win a race

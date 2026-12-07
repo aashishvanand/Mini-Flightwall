@@ -139,7 +139,7 @@ inline bool isEmergencySquawk(const char *s) {
 inline std::string formatEta(long minutes) {
   if (minutes < 0) return "";
   if (minutes < 1) minutes = 1;
-  char buf[24];
+  char buf[32];  // worst case "~<long>h <long>m" fits; GCC 15 checks this
   long h = minutes / 60, m = minutes % 60;
   if (h == 0) snprintf(buf, sizeof(buf), "~%ldm", m);
   else if (m == 0) snprintf(buf, sizeof(buf), "~%ldh", h);
@@ -907,6 +907,83 @@ inline ConfigResult applyConfigUpdate(const ArgLookup &arg, const ConfigState &c
     r.updated = next;
   }
   return r;
+}
+
+// ---- First-run WiFi setup (setup.ino) ----
+//
+// WiFi and admin credentials live in NVS, set from the setup hotspot's page
+// (or the admin console), so one prebuilt firmware image works for everyone.
+
+// An SSID is 1-32 bytes (802.11); any byte value is allowed.
+inline bool isValidSsid(const std::string &s) { return !s.empty() && s.size() <= 32; }
+
+// Empty = open network. WPA2 passphrase: 8-63 printable ASCII, or exactly 64
+// hex digits (a raw PSK).
+inline bool isValidWifiPassword(const std::string &s) {
+  if (s.empty()) return true;
+  if (s.size() == 64) {
+    for (char c : s)
+      if (!isxdigit((unsigned char)c)) return false;
+    return true;
+  }
+  if (s.size() < 8 || s.size() > 63) return false;
+  for (char c : s)
+    if (c < 0x20 || c > 0x7E) return false;
+  return true;
+}
+
+// HTTP Basic Auth: the user name can't contain ':'. Both printable ASCII.
+inline bool isValidAdminUser(const std::string &s) {
+  if (s.empty() || s.size() > 32) return false;
+  for (char c : s)
+    if (c <= 0x20 || c > 0x7E || c == ':') return false;
+  return true;
+}
+
+// 8-64 printable ASCII, and never the old compiled-in default.
+inline bool isValidAdminPassword(const std::string &s) {
+  if (s.size() < 8 || s.size() > 64 || s == "changeme") return false;
+  for (char c : s)
+    if (c < 0x20 || c > 0x7E) return false;
+  return true;
+}
+
+// "MFW-1A2B" from the last two bytes of the MAC, so two boards in one room
+// get different hotspots. Short enough to fit a 64px-wide panel row.
+inline std::string setupApSsid(uint8_t mac4, uint8_t mac5) {
+  char buf[24];
+  snprintf(buf, sizeof(buf), "MFW-%02X%02X", mac4, mac5);
+  return buf;
+}
+
+// The hotspot's WPA2 password: 8 characters from an alphabet with no
+// look-alikes (no 0/o, 1/l/i), drawn from `next()` (esp_random() on the
+// board). Shown on the panel, so only someone who can see it can join.
+inline std::string makeApPassword(const std::function<uint32_t()> &next) {
+  static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
+  const size_t n = sizeof(alphabet) - 1;
+  std::string out;
+  while (out.size() < 8) {
+    uint32_t r = next();
+    if (r >= UINT32_MAX - (UINT32_MAX % n)) continue;  // no modulo bias
+    out += alphabet[r % n];
+  }
+  return out;
+}
+
+// Checks a setup form. `needAdmin`: no admin password is stored yet, so the
+// form must set one. Returns field -> message; empty means valid.
+inline std::vector<std::pair<std::string, std::string>> validateSetup(const std::string &ssid, const std::string &password,
+                                                                      const std::string &adminUser,
+                                                                      const std::string &adminPassword, bool needAdmin) {
+  std::vector<std::pair<std::string, std::string>> errors;
+  if (!isValidSsid(ssid)) errors.push_back({"ssid", "1-32 characters"});
+  if (!isValidWifiPassword(password)) errors.push_back({"password", "empty (open network), 8-63 characters, or 64 hex digits"});
+  if (needAdmin || !adminPassword.empty()) {
+    if (!isValidAdminUser(adminUser)) errors.push_back({"adminUser", "1-32 characters, no spaces or ':'"});
+    if (!isValidAdminPassword(adminPassword)) errors.push_back({"adminPassword", "8-64 characters, not 'changeme'"});
+  }
+  return errors;
 }
 
 }  // namespace mfw

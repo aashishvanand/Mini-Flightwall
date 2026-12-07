@@ -41,9 +41,9 @@ bool originAllowed() {
 
 // Writes are refused outright while the compiled-in default password is in
 // use -- "anyone who knows the default can flash firmware" isn't a state to
-// run in. Set ADMIN_PASSWORD in secrets.h (the panel itself still works).
+// run in. The setup page sets one (the panel itself still works without).
 bool usingDefaultCreds() {
-  return strcmp(ADMIN_PASSWORD, "changeme") == 0;
+  return adminPass.isEmpty() || adminPass == "changeme";
 }
 
 bool requireAuth(bool isWrite) {
@@ -52,10 +52,10 @@ bool requireAuth(bool isWrite) {
     return false;
   }
   if (isWrite && usingDefaultCreds()) {
-    server.send(403, "application/json", "{\"error\":\"set ADMIN_PASSWORD in secrets.h first -- writes are disabled with the default credentials\"}");
+    server.send(403, "application/json", "{\"error\":\"set an admin password first (setup page, or ADMIN_PASSWORD in secrets.h) -- writes are disabled until one is set\"}");
     return false;
   }
-  if (!server.authenticate(ADMIN_USER, ADMIN_PASSWORD)) {
+  if (!server.authenticate(adminUser.c_str(), adminPass.c_str())) {
     server.requestAuthentication();
     return false;
   }
@@ -161,8 +161,8 @@ void handleReboot() {
 
 void setupServer() {
   if (usingDefaultCreds()) {
-    consoleLog.println("WARNING: ADMIN_PASSWORD is the default 'changeme' -- config, OTA, reboot and web "
-                        "deploys are DISABLED until you set ADMIN_USER/ADMIN_PASSWORD in secrets.h and reflash.");
+    consoleLog.println("WARNING: no admin password set -- config, OTA, reboot and web deploys are DISABLED "
+                        "until one is set on the setup page (or ADMIN_PASSWORD in secrets.h).");
   }
   // Origin must be collected explicitly for originAllowed() to see it.
   static const char *headerKeys[] = {"Origin"};
@@ -178,6 +178,9 @@ void setupServer() {
   server.on("/api/web/commit", HTTP_POST, handleWebCommit);
   server.on("/api/fat/format", HTTP_POST, handleFatFormat);
   server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+  server.on("/setup", HTTP_GET, handleSetupPage);
+  server.on("/setup.js", HTTP_GET, handleSetupJs);
+  server.on("/api/setup", HTTP_POST, handleSetupSave);
   server.on("/api/display", HTTP_POST, handleDisplay);
   server.on("/api/clear", HTTP_POST, handleClear);
   server.on("/api/history", HTTP_GET, handleHistory);

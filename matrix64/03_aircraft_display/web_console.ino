@@ -57,6 +57,7 @@ void addSecurityHeaders() {
 
 void handleWebStatic() {
   addSecurityHeaders();
+  if (captiveRedirect()) return;  // setup hotspot: every page leads to /setup
   String path = server.uri();
   if (path == "/") path = "/index.html";
   String fatPath = "/web" + path + ".gz";
@@ -188,7 +189,7 @@ void handleWebUploadData() {
     webUploadPath = "";
     webUploadBytes = 0;
     webUploadForbidden = !originAllowed() || usingDefaultCreds();
-    webUploadUnauthorized = !webUploadForbidden && !server.authenticate(ADMIN_USER, ADMIN_PASSWORD);
+    webUploadUnauthorized = !webUploadForbidden && !server.authenticate(adminUser.c_str(), adminPass.c_str());
     if (webUploadForbidden || webUploadUnauthorized) return;
     if (!fatMounted) { webUploadError = "FATFS not mounted"; return; }
 

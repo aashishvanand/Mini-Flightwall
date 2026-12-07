@@ -4,7 +4,7 @@ A 64×64 RGB LED matrix (or another Waveshare HUB75 panel, see [Supported panels
 
 An n8n workflow polls [OpenSky Network](https://opensky-network.org/) and [FlightRadar24](https://www.flightradar24.com/)'s live feed for aircraft near a configured home location, enriches the match with route/aircraft-type data from [adsbdb](https://www.adsbdb.com/) (cross-checked against FR24's live data, since adsbdb's callsign→route table can be stale), and POSTs a JSON payload to a small HTTP server running on an ESP32-S3.
 
-| ![Singapore Airlines](Singapore%20Airlines.bmp) | ![Cathay Pacific](Cathay%20Pacific.bmp) | ![Malaysian Airlines](Malaysian%20Airlines.bmp) | ![Air India](Air%20India.bmp) |
+| ![Singapore Airlines](docs/screenshots/singapore-airlines.png) | ![Cathay Pacific](docs/screenshots/cathay-pacific.png) | ![Malaysian Airlines](docs/screenshots/malaysian-airlines.png) | ![Air India](docs/screenshots/air-india.png) |
 |---|---|---|---|
 
 *Frames pulled straight off the panel's own `/debug/screenshot.bmp` endpoint — no camera needed.*
@@ -124,18 +124,44 @@ Four corner screws join the two halves. A 35 mm slot on the side, cut across the
    - `ESP32 HUB75 LED MATRIX PANEL DMA Display` by mrfaptastic
    - `ArduinoJson` by Benoit Blanchon
    - `Adafruit GFX Library` (Aircraft Overhead Display only)
-6. Open the `.ino` file for the sketch you're building (Arduino IDE will open the whole sketch folder, including `secrets.h`), hit **Upload**, then open **Tools > Serial Monitor** at 115200 baud to watch it connect to WiFi and print its IP.
+6. Open the `.ino` file for the sketch you're building (Arduino IDE will open the whole sketch folder), hit **Upload**, then open **Tools > Serial Monitor** at 115200 baud to watch it connect to WiFi and print its IP (or start its setup hotspot, see "WiFi setup").
 
 Double-check board-specific settings (exact partition scheme, PSRAM mode) against Waveshare's own wiki page for this exact driver board — defaults above worked for this build, but Waveshare occasionally revises recommended settings between firmware/SDK versions.
+
+## Prebuilt releases
+
+Every [release](../../releases) carries a ready-built firmware, so you don't need the Arduino toolchain:
+
+| File | Use |
+|---|---|
+| `miniflightwall-<version>-ota.bin` | Update a board that's already running, any panel size (it keeps its saved size): admin console, System tab, **Firmware update** |
+| `miniflightwall-<version>-full-<size>.bin` | First flash over USB. Pick your panel's size (`64x64`, `64x32`, `80x40`, `96x48`) so the setup screen shows correctly: `esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-<version>-full-64x64.bin` |
+| `miniflightwall-<version>-web-console.zip` | The admin console: unzip into `matrix64/03_aircraft_display/web/dist`, then `python3 tools/deploy_web.py <board> --skip-build` |
+
+Release images contain no WiFi or password: the board asks for them on first boot (see "WiFi setup"). Boards set up for signed OTA refuse them, since they're unsigned.
+
+To publish one: bump `FIRMWARE_VERSION`, commit, then `git tag v<version> && git push origin v<version>`. The `Release` workflow checks the tag matches, builds without `secrets.h` and attaches the files.
+
+## WiFi setup (firmware 1.7.0+)
+
+WiFi and the admin login are stored on the board, not compiled in:
+
+1. A board with no WiFi saved starts a hotspot named `MFW-XXXX`. The panel shows its name and password.
+2. Join it from a phone. The setup page opens by itself (or browse to `http://192.168.4.1/`).
+3. Pick your network, enter its password, check the panel size, choose an admin user name and password, and save. The board restarts and joins your network; the panel shows its address, and it's also at `http://miniflightwall.local/`.
+
+A board that can't join its saved network (wrong password, new router, moved house) opens the same hotspot after 30 seconds at boot, or after 5 minutes offline, while it keeps retrying. It closes again once the board is back online. On a board that already has an admin password, the setup page asks for it before changing the network. Once online, the admin console's WiFi tab can switch networks too.
+
+`secrets.h` is optional: if a build has one, its WiFi and admin values are copied to the board on first boot (and again whenever you change them in `secrets.h`).
 
 ## Firmware setup
 
 1. **Panel bring-up test** (not included here): run Waveshare's own stock examples (`01_SimpleTestShapes` / `07_Pixel_Mapping_Test`) with `PANEL_RES_Y` changed to 64, to confirm the panel lights up correctly before writing any custom code. An earlier bring-up sketch of our own (`matrix64/02_http_display` -- WiFi + a bare HTTP endpoint, validating networking and the double-buffer/flip drawing pattern) has since been removed now that the production firmware is working end-to-end; those config decisions (panel driver, GPIO wiring, buffer-flip timing) are documented inline in `03_aircraft_display.ino` instead.
 2. **Aircraft Overhead Display** — `matrix64/03_aircraft_display`: the production firmware — renders the aircraft layout from each n8n push (airline logo included inline), and falls back to an NTP clock when idle. Also serves `/debug/screenshot.bmp` so you can see exactly what's on the panel from a browser, no camera needed.
 
-   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. New globals go in the main tab.
+   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing), `setup.ino` (stored credentials, setup hotspot and page). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. New globals go in the main tab.
 
-For each sketch:
+Optionally, to build your WiFi and admin login in instead of using the setup hotspot:
 
 ```bash
 cp secrets.h.example secrets.h
@@ -361,7 +387,9 @@ normal operation, they exist for the page's own JS to call.
 | `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server / rare-aircraft alerts (`rareEnabled`, `rareTypes`, `rareFirstType`, `rareFirstReg`; 1.5.0+) / LED panel (`panel` = `64x64`/`64x32`/`80x40`/`96x48`, `panelDriver` = `auto`/`shiftreg`/`fm6126a`, `panelDecoder` = `standard`/`sm5368`, `panelSwapRB`, `panelClkPhase`; 1.6.0+, applied on reboot) (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
 | `/api/reboot` | POST | Reboot the board. **Auth** |
 | `/api/log` | GET | Tail of the in-memory log ring buffer (plain text) |
-| `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). Scan only -- the board joins the network in `secrets.h`. **Auth** |
+| `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). **Auth**, except from the setup hotspot |
+| `/setup` | GET | The WiFi setup page (setup hotspot only; see "WiFi setup") |
+| `/api/setup` | POST | Save a WiFi network (form-encoded `ssid`, `password`, optional `panel` = `64x64`/`64x32`/`80x40`/`96x48`; plus `adminUser`/`adminPassword` while no admin password is set) and reboot onto it. From the setup hotspot: no login while no admin password is set, otherwise `currentPassword`. From the home network: **Auth** |
 | `/api/ota` | POST | Flash a new firmware `.bin` (multipart/form-data: optional `version`, `size` -- required for signed OTA -- then the file) and reboot into it. A request without a file is refused. **Auth** -- see "OTA firmware updates" below |
 | `/api/web/clear` | POST | Empty the staging area `/web.next/` ahead of a deploy. **Auth** |
 | `/api/web/upload` | POST | Write one file (multipart, field `file`, filename = the relative target path, e.g. `assets/index-XYZ.js.gz`) into `/web.next/`. Safe relative `.gz` paths only, 4MB per file; answers with the bytes written. **Auth**. Used by `tools/deploy_web.py` |
@@ -370,7 +398,7 @@ normal operation, they exist for the page's own JS to call.
 | `/api/history/clear` | POST | Delete the flight history and the seen type/registration sets. **Auth** |
 | `/api/fat/format` | POST | Erase and re-create the FATFS partition -- the recovery path if it stops mounting (the firmware never formats a previously working partition by itself). Erases the admin console; redeploy it afterwards. **Auth** |
 
-**Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). With the default `changeme` password, all of these writes are refused outright -- set real credentials in `secrets.h`. `/api/display` rejects bodies over 16KB (4KB before 1.5.0) and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
+**Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). Until an admin password is set (setup page, or `secrets.h`), all of these writes are refused outright. `/api/display` rejects bodies over 16KB (4KB before 1.5.0) and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
 
 ## Admin web console
 
@@ -468,9 +496,9 @@ days. "Clear history" clears these sets too.
 
 ### OTA firmware updates
 
-The Firmware update section of `/` accepts a compiled `.bin` (Arduino IDE:
-**Sketch > Export Compiled Binary**, or `arduino-cli compile --output-dir
-<dir>`) and flashes it to the board's spare `ota_0`/`ota_1` app partition
+The Firmware update section of `/` accepts a compiled `.bin` (a release's
+`-ota.bin`, Arduino IDE: **Sketch > Export Compiled Binary**, or
+`arduino-cli compile --output-dir <dir>`) and flashes it to the board's spare `ota_0`/`ota_1` app partition
 (the 32MB scheme's partitions both being ~4.5MB is what makes this
 practical -- see "Arduino IDE setup"), rebooting into it automatically on
 success.
@@ -478,12 +506,16 @@ success.
 The endpoints that write to flash or change the board (OTA, web deploy,
 config, reboot, FATFS format) and the WiFi scan require HTTP Basic Auth --
 your browser will prompt once and cache the credentials for the origin --
-and refuse cross-origin requests, including the multipart uploads. Set
-`ADMIN_USER`/`ADMIN_PASSWORD` in `secrets.h` (see `secrets.h.example`). If
-`ADMIN_PASSWORD` is left at the fallback `changeme`, those writes are
-**refused** (from 1.4.0; earlier builds only logged a warning) -- the panel
-itself keeps working, but you need a USB flash with real credentials to
-change anything. The UI's progress bar, version check after the reboot and
+and refuse cross-origin requests, including the multipart uploads. The
+login is the one chosen on the setup page (or `ADMIN_USER`/`ADMIN_PASSWORD`
+in `secrets.h`). Until one is set, those writes are **refused** (from 1.4.0;
+earlier builds only logged a warning) -- the panel itself keeps working.
+
+**Upgrading from 1.6.x or earlier with a release `-ota.bin`:** those builds
+kept WiFi and the admin login only in the firmware, so the release image
+boots without them and opens the setup hotspot -- join it once from a phone.
+Flashing a 1.7.0+ build of your own (with your `secrets.h`) first avoids
+that: it copies them onto the board, and later release images keep them. The UI's progress bar, version check after the reboot and
 duplicate-submit blocking are in the System tab.
 
 **Automatic rollback:** the ESP32 core's bootloader has app rollback

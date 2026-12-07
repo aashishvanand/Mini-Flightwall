@@ -61,6 +61,16 @@ export function postConfig(fields) {
   });
 }
 
+// POST /api/setup: switch the board to another WiFi network (form-encoded
+// ssid/password). The board answers, then reboots onto it.
+export function postWifi(ssid, password) {
+  return request('/api/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ ssid, password }).toString(),
+  });
+}
+
 // Multipart upload with progress (fetch can't report upload progress).
 // extraFields go before the file part: the firmware's multipart parser reads
 // parts in order, and /api/ota needs "version"/"size" before the file.

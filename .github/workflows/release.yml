@@ -1,0 +1,105 @@
+name: Release
+
+# Push a tag matching the firmware version to publish a release:
+#   git tag v1.7.0 && git push origin v1.7.0
+# The tag must equal FIRMWARE_VERSION in 03_aircraft_display.ino (with a "v").
+# The image is built without secrets.h: WiFi and the admin login are set on
+# the board (setup hotspot), so one image works for every board.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  # Keep in step with ci.yml.
+  ESP32_CORE: "esp32:esp32@3.3.12"
+  FQBN: "esp32:esp32:esp32s3:FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,PSRAM=opi"
+  LIBS: >-
+    ArduinoJson@7.4.3
+    "ESP32 HUB75 LED MATRIX PANEL DMA Display@3.0.14"
+    "Adafruit GFX Library@1.12.6"
+    "Adafruit BusIO@1.17.4"
+  SKETCH: matrix64/03_aircraft_display
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches FIRMWARE_VERSION
+        id: ver
+        run: |
+          fw=$(sed -n 's/^#define FIRMWARE_VERSION "\(.*\)"/\1/p' "$SKETCH/03_aircraft_display.ino")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$fw" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match FIRMWARE_VERSION $fw"
+            exit 1
+          fi
+          echo "version=$fw" >> "$GITHUB_OUTPUT"
+
+      - name: Host tests
+        run: make -C tests/firmware
+
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install "$ESP32_CORE" --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          eval arduino-cli lib install $LIBS
+
+      # One build per panel size: they differ only in the size a never-
+      # configured board starts with, so its setup screen is readable. The
+      # OTA file comes from the 64x64 build -- a running board keeps its
+      # saved size, so it fits every panel.
+      - name: Compile firmware (no secrets.h), one per panel size
+        run: |
+          test ! -e "$SKETCH/secrets.h"
+          for p in 64x64 64x32 80x40 96x48; do
+            w=${p%x*}; h=${p#*x}
+            arduino-cli compile --fqbn "$FQBN" --warnings default --output-dir "build/$p" \
+              --build-property "compiler.cpp.extra_flags=-DDEFAULT_PANEL_W=$w -DDEFAULT_PANEL_H=$h" "$SKETCH"
+          done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: matrix64/03_aircraft_display/web/package-lock.json
+      - name: Build admin console
+        working-directory: matrix64/03_aircraft_display/web
+        run: npm ci && npm run build
+
+      - name: Collect release files
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          mkdir dist
+          cp build/64x64/03_aircraft_display.ino.bin "dist/miniflightwall-$v-ota.bin"
+          for p in 64x64 64x32 80x40 96x48; do
+            cp "build/$p/03_aircraft_display.ino.merged.bin" "dist/miniflightwall-$v-full-$p.bin"
+          done
+          (cd "$SKETCH/web/dist" && zip -qr "$GITHUB_WORKSPACE/dist/miniflightwall-$v-web-console.zip" .)
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -l dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          cat > notes.md <<EOF
+          ## Files
+
+          | File | Use |
+          |---|---|
+          | \`miniflightwall-$v-ota.bin\` | Update a running board, any panel size: admin console, System tab, Firmware update |
+          | \`miniflightwall-$v-full-<size>.bin\` | First flash over USB, pick your panel (64x64, 64x32, 80x40, 96x48): \`esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-$v-full-64x64.bin\` |
+          | \`miniflightwall-$v-web-console.zip\` | Admin console, for \`tools/deploy_web.py --skip-build\` (unzip into \`web/dist\`) |
+
+          Built without \`secrets.h\`: a board with no WiFi saved starts a setup hotspot (name and password on the panel).
+          Boards built with signed OTA (\`ota_public_key.h\`) refuse these unsigned images.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Mini Flightwall $v" --notes-file notes.md --generate-notes

@@ -70,13 +70,16 @@
 // (WebServer.h, FS.h, FFat.h, Preferences.h all ship with the esp32 core
 // -- no install)
 //
-// Copy secrets.h.example to secrets.h and fill in your WiFi credentials
-// before building -- secrets.h is gitignored, never commit real creds.
+// WiFi and admin credentials are set on the board itself (setup.ino: a setup
+// hotspot + page on first boot), so the same compiled image works for anyone
+// and can be published as a release. secrets.h (copy secrets.h.example) is
+// optional: its values are copied to the board on first boot.
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <ArduinoJson.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Adafruit_GFX.h>
@@ -91,7 +94,9 @@
 #include "esp_system.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#if __has_include("secrets.h")
 #include "secrets.h"
+#endif
 #include "logic.h"
 #include "playlist_entry.h"
 
@@ -122,6 +127,16 @@
 void applyBrightnessForTime();
 bool requireAuth(bool isWrite = true);
 void addSecurityHeaders();
+// setup.ino (first-run WiFi setup)
+void loadCredentials();
+void startSetupAp();
+void serviceSetupAp(bool wifiUp);
+bool captiveRedirect();
+void drawSetupScreen();
+bool fromSetupAp();
+void handleSetupPage();
+void handleSetupJs();
+void handleSetupSave();
 // Overrides the core's weak C function (see the OTA rollback section).
 extern "C" bool verifyRollbackLater();
 
@@ -138,7 +153,7 @@ extern "C" bool verifyRollbackLater();
 // below (see parseVersion()/isVersionOlder()). Not read from a git tag or
 // any build-time codegen -- this is a plain Arduino sketch with no such
 // step -- so it's a plain literal you edit by hand alongside the change.
-#define FIRMWARE_VERSION "1.6.0"
+#define FIRMWARE_VERSION "1.7.0"
 
 #define LOG_BUFFER_SIZE 4096
 class Logger : public Print {
@@ -179,11 +194,16 @@ Logger consoleLog;
 // directly -- no manual symbol/size plumbing needed (core >=3.x removed the
 // single-arg setCACertBundle(bundle) overload this used to call).
 
-// Gates POST /api/config and POST /api/ota -- see secrets.h.example for the
-// full rationale. Falls back to a well-known default rather than failing
-// to compile; a boot-time log line
-// (see setupServer()) calls out when the fallback is actually in use so it
-// doesn't go unnoticed on a network where that matters.
+// Optional build-time credentials (secrets.h). They only seed the board's
+// stored ones (loadCredentials()); a board with none stored and none built
+// in starts the setup hotspot. "changeme" means "no admin password": writes
+// stay refused until one is set (see usingDefaultCreds()).
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD ""
+#endif
 #ifndef ADMIN_USER
 #define ADMIN_USER "admin"
 #endif
@@ -203,7 +223,16 @@ Logger consoleLog;
 // Config tab and applies on reboot; its size and layout are runtime values
 // (panelW/panelH/layout below, set by setupMatrix()). This is only the
 // default for a board that has never been configured.
+// Release builds make one first-flash image per size, passing
+// -DDEFAULT_PANEL_W=64 -DDEFAULT_PANEL_H=32 etc., so a fresh board's setup
+// screen is readable on its own panel. A saved choice always wins.
+#if defined(DEFAULT_PANEL_W) && defined(DEFAULT_PANEL_H)
+#define MFW_STR2(x) #x
+#define MFW_STR(x) MFW_STR2(x)
+#define DEFAULT_PANEL MFW_STR(DEFAULT_PANEL_W) "x" MFW_STR(DEFAULT_PANEL_H)
+#else
 #define DEFAULT_PANEL "64x64"
+#endif
 #define PANEL_CHAIN 1
 
 // 0 = no rotation, 1 = 90 deg, 2 = 180 deg, 3 = 270 deg
@@ -256,11 +285,23 @@ WebServer server(80);
 uint16_t textColor;
 
 // Runtime-configurable settings (Preferences/NVS namespace "mf") -- separate
-// from secrets.h, which only ever holds WiFi + admin creds and is
-// meant to be edited/reflashed by hand. These are meant to be changed live
+// from the WiFi + admin credentials (also NVS, see setup.ino). These are meant to be changed live
 // via the admin page (GET/POST /) without a reflash: seeded from sensible
 // defaults on first boot, then read back from NVS on every boot after.
 Preferences prefs;
+// Credentials, from NVS (seeded from secrets.h if built with one) -- see
+// loadCredentials() in setup.ino.
+String wifiSsid;
+String wifiPass;
+String adminUser;
+String adminPass;
+// Setup hotspot + captive portal (setup.ino).
+DNSServer dnsServer;
+bool setupApActive = false;
+String setupApName;
+String setupApPass;
+unsigned long setupRebootAt = 0;   // millis() to reboot at after a setup save; 0 = none
+unsigned long wifiDownSince = 0;   // when the STA link last went down; 0 = up
 String cfgHostname;          // WiFi.setHostname() -- takes effect on next boot
 uint8_t cfgBrightness;       // dma_display->setBrightness8() -- live immediately (day/default value)
 bool cfgTzOverrideEnabled;   // true = skip fetchTimezoneOffset(), use cfgTzOverrideOffsetSec
@@ -306,11 +347,14 @@ void loadConfig() {
   cfgRare.types = prefs.getString("rareTypes", DEFAULT_RARE_TYPES).c_str();
   cfgRare.firstType = prefs.getBool("rareNewType", true);
   cfgRare.firstReg = prefs.getBool("rareNewReg", false);
-  if (!mfw::parsePanelSize(prefs.getString("panel", DEFAULT_PANEL).c_str(), &cfgPanel)) cfgPanel = mfw::PanelSize::P64x64;
+  if (!mfw::parsePanelSize(prefs.getString("panel", DEFAULT_PANEL).c_str(), &cfgPanel) &&
+      !mfw::parsePanelSize(DEFAULT_PANEL, &cfgPanel))
+    cfgPanel = mfw::PanelSize::P64x64;
   if (!mfw::parsePanelDriver(prefs.getString("panelDriver", "auto").c_str(), &cfgPanelDriver)) cfgPanelDriver = mfw::PanelDriver::Auto;
   if (!mfw::parsePanelDecoder(prefs.getString("panelDecoder", "standard").c_str(), &cfgPanelDecoder)) cfgPanelDecoder = mfw::PanelDecoder::Standard;
   cfgPanelSwapRB = prefs.getBool("panelSwapRB", false);
   cfgPanelClkPhase = prefs.getBool("panelClkPhase", false);
+  loadCredentials();
   // Left behind by 1.2.x's icon sync (base URL, queued SD deletes) -- dead
   // now, cleared so they don't sit in NVS forever. No-ops once gone.
   if (prefs.isKey("iconBaseUrl")) prefs.remove("iconBaseUrl");
@@ -518,16 +562,19 @@ void loop() {
   // delay()), so this check costs nothing when already connected.
   unsigned long nowWiFi = millis();
   bool wifiUp = WiFi.status() == WL_CONNECTED;
+  // A phone on the setup hotspot: hold off reconnect attempts, which scan
+  // other channels and would keep knocking it off the hotspot.
+  bool setupClient = setupApActive && WiFi.softAPgetStationNum() > 0;
   if (wifiUp) {
     if (!wifiWasConnected) consoleLog.printf("WiFi reconnected. IP: %s\n", WiFi.localIP().toString().c_str());
     setupMDNS();
     wifiRetryMs = 5000;
     lastWiFiCheck = nowWiFi;
-  } else {
+  } else if (wifiSsid.length()) {
     if (wifiWasConnected) {
       consoleLog.println("WiFi disconnected -- waiting for auto-reconnect");
       lastWiFiCheck = nowWiFi;
-    } else if (nowWiFi - lastWiFiCheck >= wifiRetryMs) {
+    } else if (!setupClient && nowWiFi - lastWiFiCheck >= wifiRetryMs) {
       lastWiFiCheck = nowWiFi;
       consoleLog.printf("WiFi still down -- nudging reconnect (next in %lus)\n", min(wifiRetryMs * 2, 300000UL) / 1000);
       WiFi.reconnect();
@@ -535,8 +582,10 @@ void loop() {
     }
   }
   wifiWasConnected = wifiUp;
+  serviceSetupAp(wifiUp);
 
   server.handleClient();
+  if (setupRebootAt && (long)(millis() - setupRebootAt) >= 0) ESP.restart();
 
   // Staleness check: if n8n stops pushing -- workflow deactivated, the n8n
   // host down, a network blip -- the panel would otherwise keep showing
@@ -557,7 +606,12 @@ void loop() {
   refreshTimezoneIfDue(!haveContent);
 
   unsigned long now = millis();
-  if (haveContent) {
+  if (setupApActive && !wifiUp) {
+    // Not on WiFi, setup hotspot up: the panel shows how to join it.
+    if (now - lastScroll < 500) return;
+    lastScroll = now;
+    drawSetupScreen();
+  } else if (haveContent) {
     if (now - lastScroll < 25) return; // ~40 updates/sec, needed for smooth scrolling
     lastScroll = now;
     advancePlaylistIfDue();

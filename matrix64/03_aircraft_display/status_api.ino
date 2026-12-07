@@ -21,7 +21,12 @@ void handleLog() {
 // repeatable panel-stalling DoS for anyone on the LAN.
 void handleWifiScan() {
   addSecurityHeaders();
-  if (!requireAuth(false)) return;
+  // The setup page's network list: no admin login exists yet on a new board.
+  if (!fromSetupAp() && !requireAuth(false)) return;
+  // A failing STA connect attempt makes the scan fail; pause it (it resumes
+  // from loop()'s reconnect check).
+  if (WiFi.status() != WL_CONNECTED && wifiSsid.length()) WiFi.disconnect(false, false);
+  esp_task_wdt_reset();
   int n = WiFi.scanNetworks();
   if (n < 0) {
     server.send(503, "application/json", "{\"error\":\"scan failed\"}");
@@ -106,6 +111,8 @@ void handleStatus() {
   // never look at USB serial once a board is deployed, so that log line
   // alone is easy to miss forever.
   doc["usingDefaultAdminCreds"] = usingDefaultCreds();
+  doc["wifiConfigured"] = wifiSsid.length() > 0;  // SSID saved on the board (not the password)
+  doc["setupHotspot"] = setupApActive ? setupApName : "";
   // The climb/descend glyphs are raw control bytes (0x1E/0x1F) -- mapped
   // back to ASCII here so the admin console doesn't render them as boxes.
   String nowShowing = lineFlightAlt;

@@ -45,8 +45,8 @@ void handleOtaData() {
       otaForbiddenReason = "cross-origin request rejected";
     } else if (usingDefaultCreds()) {
       otaForbidden = true;
-      otaForbiddenReason = "set ADMIN_PASSWORD in secrets.h first -- writes are disabled with the default credentials";
-    } else if (!server.authenticate(ADMIN_USER, ADMIN_PASSWORD)) {
+      otaForbiddenReason = "set an admin password first (setup page, or ADMIN_PASSWORD in secrets.h) -- writes are disabled until one is set";
+    } else if (!server.authenticate(adminUser.c_str(), adminPass.c_str())) {
       otaUnauthorized = true;
     }
     if (otaForbidden || otaUnauthorized) {
