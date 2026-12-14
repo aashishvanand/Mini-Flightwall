@@ -22,14 +22,14 @@ jobs:
   host-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Firmware logic (logic.h) on the host
         run: make -C tests/firmware
 
   firmware:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-arduino-cli@v2
       - name: Install core and libraries
         run: |
@@ -47,8 +47,8 @@ jobs:
       run:
         working-directory: matrix64/03_aircraft_display/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -59,7 +59,7 @@ jobs:
   n8n-template:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Template parses and carries no instance values
         run: |
           python3 - <<'PY'
