@@ -28,7 +28,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tag matches FIRMWARE_VERSION
         id: ver
@@ -64,7 +64,7 @@ jobs:
               --build-property "compiler.cpp.extra_flags=-DDEFAULT_PANEL_W=$w -DDEFAULT_PANEL_H=$h" "$SKETCH"
           done
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
