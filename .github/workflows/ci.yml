@@ -55,6 +55,9 @@ jobs:
           cache-dependency-path: matrix64/03_aircraft_display/web/package-lock.json
       - run: npm ci
       - run: npm run build
+      - name: Timezone rules
+        working-directory: .
+        run: node --test tests/web/*.test.mjs
 
   n8n-template:
     runs-on: ubuntu-latest
