@@ -38,7 +38,11 @@ void setRadar(const String &body) {
 }
 
 // Positions are only drawn while they're recent; then the clock takes over.
-bool radarUsable() { return mfw::radarFresh(radarContacts.size(), millis() - radarAt); }
+// Expired ones are dropped, or they'd look fresh again when millis() wraps.
+bool radarUsable() {
+  if (!mfw::radarFresh(radarContacts.size(), millis() - radarAt)) radarContacts.clear();
+  return !radarContacts.empty();
+}
 
 // Three rows of three pixels, so the state reads from the shape as well.
 void drawRadarMark(int x, int y, mfw::RadarMark mark) {

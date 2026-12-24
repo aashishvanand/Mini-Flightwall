@@ -220,6 +220,8 @@ aircraft per pass, not every time the rotation comes back to it.
 
 ### Radar (firmware 1.9.0+)
 
+Updating from an older version needs both the firmware and the workflow. In your n8n, add `RADAR_RADIUS_KM` to `Config (edit per location)` and take over `Clear Matrix`, `Nearest Aircraft`, `Compare Routes` and both `Fetch Nearby States` nodes from the new template, keeping your own values and credentials. With the firmware alone, the panel keeps showing the clock.
+
 While there's no aircraft to show, but there are some farther out, the panel draws them on a radar instead of the clock:
 
 - Home is in the middle and north is up. The outer ring is `RADAR_RADIUS_KM` (40 km by default), the inner one half of that.

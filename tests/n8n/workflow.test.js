@@ -362,6 +362,13 @@ test('radar: emergency code is passed on, stale positions are not, at most 24 co
   assert.ok(!radar.contacts.some(c => c.flight === 'OLD1'));
 });
 
+test('radar: rounding never puts a contact outside the range', async () => {
+  const sim = new Sim();
+  sim.radarKm = 40.26;
+  const { radar } = (await sim.poll([plane('aaa', 'SIA1', 40.258)])).nearest;
+  assert.equal(radar.contacts[0].distanceKm, 40.26);
+});
+
 test('radar: off, or nothing in range, means the clock', async () => {
   for (const [km, planes] of [[undefined, [plane('aaa', 'SIA1', 20)]], [0, [plane('aaa', 'SIA1', 20)]], [40, []]]) {
     const sim = new Sim();
@@ -385,6 +392,8 @@ test('radar: both feeds are asked for the wider area, or the usual box when it i
   const cfg = { HOME_LAT: 60, HOME_LON: 10, RADIUS_DEG: 0.15 };
   assert.deepEqual(areas(cfg), [60.15, 59.85, 9.85, 10.15]);
   assert.deepEqual(areas({ ...cfg, RADAR_RADIUS_KM: 55.5 }), [60.5, 59.5, 9, 11]);
+  const [, , west, east] = areas({ ...cfg, HOME_LAT: 85, RADAR_RADIUS_KM: 40 });
+  assert.ok(east - west > 8, 'wide enough far north');
 });
 
 test('every template connection leads to an existing node', () => {
