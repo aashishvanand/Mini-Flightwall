@@ -70,8 +70,9 @@ export default function ConfigForm({ status }) {
       tzOverrideEnabled: status.tzOverrideEnabled,
       tzZone: status.tzZone || null, // firmware before 1.8.0 stores only the offset
       tzRule: status.tzRule || '',
-      // The offset actually in use (auto-resolved, manual or fallback).
-      tzOffset: fmtOffset(status.activeTzOffsetSec ?? status.tzOffsetSec),
+      // The zone's offset today, else the saved override (the clock may still
+      // run on the old one until a reboot), else the offset in use.
+      tzOffset: (status.tzZone && offsetStringForZone(status.tzZone)) || fmtOffset(status.tzOffsetSec),
       nightModeEnabled: status.nightModeEnabled,
       nightBrightness: status.nightBrightness,
       nightStart: status.nightStartHour,
@@ -120,7 +121,9 @@ export default function ConfigForm({ status }) {
       hostname: form.hostname,
       brightness: form.brightness,
       tzOverrideEnabled: form.tzOverrideEnabled,
-      tzOffset: form.tzOffset,
+      // A chosen zone's offset as of now, which may have changed since the page
+      // was opened; a typed offset has no zone.
+      tzOffset: (form.tzZone && offsetStringForZone(form.tzZone)) || form.tzOffset,
       // Firmware before 1.8.0 ignores these two.
       tzRule: form.tzRule,
       tzZone: form.tzZone ?? '',

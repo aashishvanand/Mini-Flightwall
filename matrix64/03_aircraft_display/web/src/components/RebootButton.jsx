@@ -15,7 +15,13 @@ export default function RebootButton() {
     setResult(null);
     postEmpty('/api/reboot')
       .then(() => setResult({ severity: 'success', text: 'Rebooting...' }))
-      .catch((e) => setResult({ severity: 'error', text: `Not rebooted: ${e.message}` }));
+      .catch((e) =>
+        setResult(
+          e.network
+            ? { severity: 'warning', text: `No answer (${e.message}). The board may be rebooting already.` }
+            : { severity: 'error', text: `Not rebooted: ${e.message}` },
+        ),
+      );
   };
 
   return (

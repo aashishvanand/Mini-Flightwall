@@ -111,13 +111,13 @@ def read_airports(path):
     with open(path, newline="", encoding="utf-8") as f:
         for n, row in enumerate(csv.DictReader(f), start=2):
             try:
-                lat, lon = float(row["lat"]), float(row["lon"])
+                city, lat, lon = row["city"] or "", float(row["lat"]), float(row["lon"])
                 if not row["code"] or not (abs(lat) <= 90 and abs(lon) <= 180):
                     raise ValueError
             except (KeyError, TypeError, ValueError):
                 errors.append(f"line {n}: needs code, city, lat and lon")
                 continue
-            rows.append({"code": row["code"], "city": row["city"], "lat": lat, "lon": lon})
+            rows.append({"code": row["code"], "city": city, "lat": lat, "lon": lon})
     return rows, errors
 
 

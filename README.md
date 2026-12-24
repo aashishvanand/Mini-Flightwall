@@ -159,7 +159,7 @@ WiFi and the admin login are stored on the board, not compiled in:
 
 A board that can't join its saved network (wrong password, new router, moved house) opens the same hotspot after 30 seconds at boot, or after 5 minutes offline, while it keeps retrying. It closes again once the board is back online. On a board that already has an admin password, the setup page asks for it before changing the network. Once online, the admin console's WiFi tab can switch networks too.
 
-**Forgotten admin login** (firmware 1.8.0+): hold the board's BOOT button for 10 seconds. The hotspot opens, and its setup page asks for a new login instead of the old one; leave the network name empty to keep the current network. This also sets a first password on a board whose WiFi was built in. The hotspot closes after 10 minutes if nobody joins. To change a login you know, use the System tab.
+**Forgotten admin login** (firmware 1.8.0+): hold the board's BOOT button for 10 seconds. The hotspot opens with a new password (shown on the panel), and its setup page asks for a new login instead of the old one; leave the network name empty to keep the current network. This also sets a first password on a board whose WiFi was built in. The hotspot closes after 10 minutes if nobody joins. To change a login you know, use the System tab.
 
 `secrets.h` is optional: if a build has one, its WiFi and admin values are copied to the board on first boot (and again whenever you change them in `secrets.h`).
 
@@ -416,7 +416,7 @@ normal operation, they exist for the page's own JS to call.
 | `/api/log` | GET | Tail of the in-memory log ring buffer (plain text) |
 | `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). **Auth**, except from the setup hotspot |
 | `/setup` | GET | The WiFi setup page (setup hotspot only; see "WiFi setup") |
-| `/api/setup` | POST | Save a WiFi network (form-encoded `ssid`, `password`, optional `panel` = `64x64`/`64x32`/`80x40`/`96x48`; plus `adminUser`/`adminPassword` while no admin password is set, or after holding the BOOT button) and reboot onto it. From the setup hotspot: no login while no admin password is set, otherwise `currentPassword`. From the home network: **Auth** |
+| `/api/setup` | POST | Save a WiFi network (form-encoded `ssid`, `password`, optional `panel` = `64x64`/`64x32`/`80x40`/`96x48`; plus `adminUser`/`adminPassword` while no admin password is set, or after holding the BOOT button) and reboot onto it. From the setup hotspot: no login while no admin password is set or after holding the BOOT button, otherwise `currentPassword`. From the home network: **Auth** |
 | `/api/ota` | POST | Flash a new firmware `.bin` (multipart/form-data: optional `version`, `size` -- required for signed OTA -- then the file) and reboot into it. A request without a file is refused. **Auth** -- see "OTA firmware updates" below |
 | `/api/web/clear` | POST | Empty the staging area `/web.next/` ahead of a deploy. **Auth** |
 | `/api/web/upload` | POST | Write one file (multipart, field `file`, filename = the relative target path, e.g. `assets/index-XYZ.js.gz`) into `/web.next/`. Safe relative `.gz` paths only, 4MB per file; answers with the bytes written. **Auth**. Used by `tools/deploy_web.py` |

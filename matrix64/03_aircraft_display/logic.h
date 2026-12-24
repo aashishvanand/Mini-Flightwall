@@ -184,7 +184,12 @@ class PlaylistTurns {
 
   // The entry shown longest ago (never shown counts as longest; ties go to the
   // nearest, which is listed first), leaving out `current`. -1 for an empty list.
+  // Entries that share an id (a push without ids or flight texts) can't be told
+  // apart, so such a list is simply shown in order.
   int next(const std::vector<std::string> &ids, int current) const {
+    for (size_t i = 0; i < ids.size(); i++)
+      for (size_t j = i + 1; j < ids.size(); j++)
+        if (ids[i] == ids[j]) return (current + 1) % (int)ids.size();
     int best = -1;
     size_t bestRank = 0;
     for (size_t i = 0; i < ids.size(); i++) {

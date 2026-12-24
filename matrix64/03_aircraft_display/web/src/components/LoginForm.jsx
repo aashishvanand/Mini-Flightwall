@@ -32,6 +32,11 @@ export default function LoginForm() {
       })
       .catch((err) => {
         if (err.body?.errors) setErrors(err.body.errors);
+        else if (err.network)
+          setResult({
+            severity: 'warning',
+            text: `No answer (${err.message}), so the login may or may not have changed. Try the new one first, then the old one.`,
+          });
         else setResult({ severity: 'error', text: `Not changed: ${err.message}` });
       })
       .finally(() => setSaving(false));

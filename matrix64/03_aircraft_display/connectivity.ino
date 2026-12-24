@@ -227,9 +227,9 @@ static void applyTzOffset(long offsetSec, const char *source) {
   configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
 }
 
-// The offset the clock is using right now: with a rule it changes over the year.
+// The offset the clock is using right now, read from the clock itself: a rule
+// changes it over the year, and saved settings only apply on the next boot.
 long currentTzOffsetSec() {
-  if (!cfgTzOverrideEnabled || cfgTzRule.isEmpty()) return activeTzOffsetSec;
   time_t now = time(nullptr);
   struct tm local, utc;
   localtime_r(&now, &local);

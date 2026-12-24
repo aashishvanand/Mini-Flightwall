@@ -270,6 +270,12 @@ static void playlistLogic() {
   CHECK(playlistIndexAfterPush(ids, none, "zz", turns) == 1);
   CHECK(turns.next({}, -1) == -1);
   CHECK(turns.next({"a"}, 0) == 0);
+  // Entries without distinct ids: in list order, so none is left out.
+  CHECK(turns.next({"", "", ""}, -1) == 0);
+  CHECK(turns.next({"", "", ""}, 0) == 1);
+  CHECK(turns.next({"", "", ""}, 1) == 2);
+  CHECK(turns.next({"", "", ""}, 2) == 0);
+  CHECK(turns.next({"a", "b", "a"}, 1) == 2);
 
   // Four aircraft in a new order before every turn: equal shares all the same.
   PlaylistTurns t;

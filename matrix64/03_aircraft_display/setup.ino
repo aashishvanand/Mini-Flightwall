@@ -54,7 +54,8 @@ void startSetupAp() {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   setupApName = mfw::setupApSsid(mac[4], mac[5]).c_str();
-  // One password per board, kept across boots, shown on the panel.
+  // One password per board, kept across boots, shown on the panel. Only
+  // openSetupByButton() changes it.
   setupApPass = prefs.getString("apPass", "");
   if (setupApPass.length() != 8) {
     setupApPass = mfw::makeApPassword([] { return (uint32_t)esp_random(); }).c_str();
@@ -79,7 +80,17 @@ void stopSetupAp() {
   WiFi.softAPdisconnect(true);  // AP off, STA stays
   setupApActive = false;
   setupByButton = false;
-  consoleLog.println("Setup hotspot: closed (on WiFi)");
+  consoleLog.println("Setup hotspot: closed");
+}
+
+// BOOT button held: the setup page then takes a new admin login without the old
+// one, so the hotspot gets a new password, known only to who can see the panel.
+void openSetupByButton() {
+  stopSetupAp();
+  prefs.remove("apPass");
+  startSetupAp();
+  setupByButton = true;
+  setupByButtonAt = millis();
 }
 
 // From loop(), every iteration.
@@ -251,6 +262,23 @@ bool sameSecret(const String &a, const String &b) {
   return diff == 0;
 }
 
+// Stores the admin login. False if the board couldn't; the old one is then kept.
+bool saveAdminLogin(const String &user, const String &pass) {
+  String oldUser = prefs.getString("adminUser", ADMIN_USER);
+  if (user != oldUser && !prefs.putString("adminUser", user)) return false;
+  if (prefs.putString("adminPass", pass)) return true;
+  if (user != oldUser) prefs.putString("adminUser", oldUser);
+  return false;
+}
+
+// Between a setup save and its reboot, nothing may replace the login it stored.
+// Returns true if it refused the request.
+bool setupSaved() {
+  if (!setupRebootAt) return false;
+  server.send(409, "application/json", "{\"error\":\"new settings were just saved, the board is restarting\"}");
+  return true;
+}
+
 // POST /api/setup (form-encoded): ssid, password, optional panel ("64x32"
 // etc., applied by the reboot), and adminUser/adminPassword (required while
 // no admin password is set, or after opening the hotspot with the BOOT button;
@@ -274,16 +302,17 @@ void handleSetupSave() {
   } else if (!requireAuth()) {
     return;
   }
+  if (setupSaved()) return;
 
   String ssid = server.arg("ssid");
   String password = server.arg("password");
+  ssid.trim();  // only what was typed: a saved name may have spaces around it
   if (needAdmin && ssid.isEmpty() && wifiSsid.length()) {
     ssid = wifiSsid;
     password = wifiPass;
   }
   String user = server.arg("adminUser");
   String newPass = server.arg("adminPassword");
-  ssid.trim();
   user.trim();
   auto errors = mfw::validateSetup(ssid.c_str(), password.c_str(), user.c_str(), newPass.c_str(), needAdmin);
   mfw::PanelSize panel = cfgPanel;
@@ -300,13 +329,13 @@ void handleSetupSave() {
     return;
   }
 
+  if (newPass.length() && !saveAdminLogin(user, newPass)) {
+    server.send(500, "application/json", "{\"error\":\"the board could not store the login; nothing was changed\"}");
+    return;
+  }
   prefs.putString("wifiSsid", ssid);
   prefs.putString("wifiPass", password);
   if (server.hasArg("panel")) prefs.putString("panel", mfw::panelSpec(panel).name);
-  if (newPass.length()) {
-    prefs.putString("adminUser", user);
-    prefs.putString("adminPass", newPass);
-  }
   consoleLog.printf("Setup: saved network \"%s\"%s -- rebooting\n", ssid.c_str(), newPass.length() ? " and admin login" : "");
 
   doc["ok"] = true;

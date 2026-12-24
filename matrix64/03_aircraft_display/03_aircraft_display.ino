@@ -346,6 +346,9 @@ void loadConfig() {
   cfgTzOverrideOffsetSec = prefs.getLong("tzOffsetSec", TIMEZONE_OFFSET_SEC_FALLBACK);
   cfgTzRule = prefs.getString("tzRule", "");
   cfgTzZone = prefs.getString("tzZone", "");
+  // Firmware before 1.8.0 changes the offset without knowing about the zone:
+  // after a rollback and back, the offset saved last is the one that counts.
+  if (prefs.getLong("tzRuleFor", cfgTzOverrideOffsetSec) != cfgTzOverrideOffsetSec) cfgTzRule = cfgTzZone = "";
   cfgNightModeEnabled = prefs.getBool("nightEnabled", false);
   cfgNightBrightness = prefs.getUChar("nightBright", DEFAULT_NIGHT_BRIGHTNESS);
   cfgNightStartHour = prefs.getUChar("nightStart", DEFAULT_NIGHT_START_HOUR);
@@ -621,9 +624,7 @@ void loop() {
   wifiWasConnected = wifiUp;
   if (bootButton.update(digitalRead(BOOT_BUTTON_PIN) == LOW, millis())) {
     consoleLog.println("BOOT button held -- opening the setup hotspot; a new admin login can be set there");
-    setupByButton = true;
-    setupByButtonAt = millis();
-    startSetupAp();
+    openSetupByButton();
   }
   serviceSetupAp(wifiUp);
 

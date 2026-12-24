@@ -123,6 +123,8 @@ void handleConfig() {
   if (n.tzOffsetSec != cur.tzOffsetSec) { cfgTzOverrideOffsetSec = n.tzOffsetSec; prefs.putLong("tzOffsetSec", n.tzOffsetSec); }
   if (n.tzRule != cur.tzRule) { cfgTzRule = n.tzRule.c_str(); prefs.putString("tzRule", cfgTzRule); }
   if (n.tzZone != cur.tzZone) { cfgTzZone = n.tzZone.c_str(); prefs.putString("tzZone", cfgTzZone); }
+  // Which offset the rule and zone belong to, see loadConfig().
+  if (prefs.getLong("tzRuleFor", LONG_MIN) != n.tzOffsetSec) prefs.putLong("tzRuleFor", n.tzOffsetSec);
   if (n.nightMode != cur.nightMode) { cfgNightModeEnabled = n.nightMode; prefs.putBool("nightEnabled", n.nightMode); }
   if (n.nightBrightness != cur.nightBrightness) { cfgNightBrightness = n.nightBrightness; prefs.putUChar("nightBright", cfgNightBrightness); }
   if (n.nightStart != cur.nightStart) { cfgNightStartHour = n.nightStart; prefs.putUChar("nightStart", cfgNightStartHour); }
@@ -161,6 +163,7 @@ void handleConfig() {
 void handleLoginSave() {
   addSecurityHeaders();
   if (!requireAuth()) return;
+  if (setupSaved()) return;
   String user = server.arg("adminUser");
   String pass = server.arg("adminPassword");
   user.trim();
@@ -175,10 +178,12 @@ void handleLoginSave() {
   bool ok = errors.size() == 0;
   if (ok) {
     doc.remove("errors");
+    if (!saveAdminLogin(user, pass)) {
+      server.send(500, "application/json", "{\"error\":\"the board could not store the new login; the old one still applies\"}");
+      return;
+    }
     adminUser = user;
     adminPass = pass;
-    prefs.putString("adminUser", user);
-    prefs.putString("adminPass", pass);
     consoleLog.println("Admin: login changed from the admin console");
   }
   doc["ok"] = ok;
