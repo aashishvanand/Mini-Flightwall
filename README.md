@@ -192,7 +192,7 @@ Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced 
 
 ### Playlist (firmware 1.5.0+)
 
-The matrix shows every aircraft in the rotation pool (within 8 km), not just
+The matrix shows every aircraft in the rotation pool (within 8 km by default), not just
 one per poll. Each push carries up to 6 aircraft, nearest first, and the panel
 shows each for 10 seconds before moving to the next. A new push replaces the
 list but keeps the aircraft that's on screen (the 30s re-push doesn't restart
@@ -250,14 +250,17 @@ Every 30s
                   -> Record Push (Matrix) -> Health Alert
        false -> Sky Empty?
                   true  (EMPTY: a feed answered, nothing in range)  -> Clear Matrix
-                  false (UPSTREAM_ERROR: both feeds failed)         -> Health Alert (display left as is)
+                  false (UPSTREAM_ERROR: both feeds failed)         -> nothing (display left as is)
+
+Nearest Aircraft, Lookup Route, Lookup Icon, Clear Matrix -> Track Health -> Health Alert
 ```
 
 - **Position**: OpenSky and FlightRadar24's live feed are merged and
   de-duplicated by `icao24` — the two networks' ADS-B ground receivers
   overlap but aren't identical, so combining them catches aircraft one
   network's receivers missed but the other's caught. Altitude is
-  normalized to feet here (OpenSky reports metres, FR24 feet). If *both*
+  normalized to feet here (OpenSky reports metres, FR24 feet). Positions
+  more than 90 seconds old are dropped. If *both*
   feeds fail, that's treated as an outage, not an empty sky: the panel is
   left alone (and falls back to the clock by itself after 5 minutes, see
   "Reliability"), instead of being cleared.
@@ -272,7 +275,8 @@ Every 30s
   only shown alongside adsbdb's own route; otherwise the panel shows the
   ATC callsign.
 - **Playlist**: route, aircraft and logo lookups still run for one aircraft
-  per poll, the rotation's pick, shared with the clocks. `Build Playlist
+  per poll, the rotation's pick (the one shown least recently), shared with
+  the clocks. `Build Playlist
   (Matrix64)` keeps each built payload in workflow static data
   (`matrixPlaylist`) and re-sends it while that aircraft stays in the
   rotation pool, with altitude, speed, climb/descend, progress, ETA, overhead
@@ -310,8 +314,9 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
    - `HOME_LAT` / `HOME_LON` — your location's coordinates (placeholders are `0` — replace before running)
    - `RADIUS_DEG` — search radius in degrees (default `0.15` ≈ ~16km)
    - `BEARING_MIN_DEG` / `BEARING_MAX_DEG` — optional viewing window: only aircraft whose bearing from home lies between these, clockwise from min, are shown (`300`/`60` wraps through north). Default `0`/`360` = off. An emergency squawk is shown even outside the window
+   - `ROTATION_RADIUS_KM` — aircraft this close form the rotation pool (default `8`, 0.5 to 50); if none is, the closest one is shown
    - `MATRIX_IP` — your ESP32's LAN IP (placeholder `YOUR_MATRIX_IP`)
-6. Optional: connect a notification node (ntfy, email, ...) to **Health Alert**'s output. It emits an item when both position feeds have been down for ~5 minutes, when the matrix has rejected 10 pushes in a row, and when it recovers.
+6. Optional: connect a notification node (ntfy, email, ...) to **Health Alert**'s output. It emits an item when both position feeds have been down for ~5 minutes or one of them for ~30, when 10 pushes in a row to the matrix have failed, when adsbdb, the icon lookup or the clear request has failed 10 times in a row over at least 30 minutes, and once more when each recovers.
 
 The workflow settings in the template keep successful executions out of the database (`saveDataSuccessExecution: none`), give every HTTP request a timeout (5s feeds, 4s adsbdb, 3s matrix) with no retries inside a run (the next 30s poll is the retry), and cap a run at 28s so runs never overlap.
 
