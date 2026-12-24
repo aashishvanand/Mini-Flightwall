@@ -120,7 +120,7 @@ void setupWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     consoleLog.printf("\nConnected. IP: %s\n", WiFi.localIP().toString().c_str());
-    lineCity = "READY " + WiFi.localIP().toString();
+    lineCity = READY_PREFIX + WiFi.localIP().toString();
     scrollXCity = layout.city.regionW;
   } else {
     consoleLog.println("\nWiFi connect timed out after 30s -- continuing boot, loop() will keep retrying");
@@ -156,11 +156,19 @@ void setupWiFi() {
 //
 // Runs at boot from setupNTP() and then once a day from loop() (see
 // refreshTimezoneIfDue()), so a DST transition is picked up within a day.
+//
+// http.setTimeout() doesn't cover the TLS handshake, which may otherwise take
+// 120s -- four times the watchdog's limit -- against a server that accepts the
+// connection and then stalls. Hence setHandshakeTimeout() on both clients, and
+// a watchdog feed between the two requests.
+#define TZ_HANDSHAKE_TIMEOUT_SEC 8
+
 bool fetchTimezoneOffset(long *offsetSec) {
   String publicIp;
   {
     WiFiClientSecure client;
     client.useBuiltinCACertBundle();
+    client.setHandshakeTimeout(TZ_HANDSHAKE_TIMEOUT_SEC);
     HTTPClient http;
     http.setTimeout(8000);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
@@ -183,8 +191,12 @@ bool fetchTimezoneOffset(long *offsetSec) {
     }
   }
 
+  // At boot this runs before setupWatchdog(), when this task isn't watched yet.
+  if (esp_task_wdt_status(NULL) == ESP_OK) esp_task_wdt_reset();
+
   WiFiClientSecure client;
   client.useBuiltinCACertBundle();
+  client.setHandshakeTimeout(TZ_HANDSHAKE_TIMEOUT_SEC);
   HTTPClient http;
   http.setTimeout(8000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
