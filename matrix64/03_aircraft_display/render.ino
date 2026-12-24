@@ -15,6 +15,35 @@ void printColored(GFXcanvas16 *target, const String &text, uint16_t baseColor) {
   target->setTextColor(textColor);
 }
 
+// Puts the canvas on the panel. Flips to the back buffer, then waits one frame
+// period for the swap to actually take visual effect before blitting the
+// freshly-drawn canvas -- flipDMABuffer() queues the swap for the next DMA scan
+// pass rather than applying it synchronously, so drawing immediately after it
+// would race the still-in-flight previous frame.
+void showCanvas() {
+  dma_display->flipDMABuffer();
+  delay(1000 / dma_display->calculated_refresh_rate);
+  dma_display->drawRGBBitmap(0, 0, canvas->getBuffer(), panelW, panelH);
+}
+
+// What the board is doing during setup(), where nothing else draws. Shown on
+// both buffers, as no loop() follows to flip to it.
+void drawBootScreen(const char *step, const String &detail) {
+  canvas->fillScreen(0);
+  canvas->setTextWrap(false);
+  canvas->setTextSize(1);
+  auto centered = [](const String &text, int y, uint16_t color) {
+    String t = text.substring(0, panelW / mfw::GLYPH_W);
+    canvas->setTextColor(color);
+    canvas->setCursor((panelW - (int)t.length() * mfw::GLYPH_W) / 2, y);
+    canvas->print(t);
+  };
+  centered(step, panelH / 2 - 9, textColor);
+  centered(detail, panelH / 2 + 1, RGB565(0xA0, 0xA0, 0xA0));
+  showCanvas();
+  showCanvas();
+}
+
 // One text row of the layout: drawn into rowCanvas, then copied into the
 // row's region of the frame -- clipped there, so a scrolling name never runs
 // over the logo or past its column. Still at row.staticX when it fits in
@@ -88,7 +117,9 @@ void drawAircraft() {
 
   // City names always scroll (layout.city.avail is 0) -- full airport names
   // routinely exceed the panel width even alone.
+  int cityX = scrollXCity;
   drawRow(lineCity, layout.city, scrollXCity, textColor);
+  if (lineCity.length() == 0 || scrollXCity > cityX) cityPassDone = true;  // jumped back to the right edge
 
   // Rare aircraft: a steady gold border (not during an emergency squawk).
   if (playlistIndex >= 0 && mfw::showRareBorder(entryRare(playlist[playlistIndex]), flightEmergency)) {
@@ -126,6 +157,25 @@ void applyBrightnessForTime() {
   }
 }
 
+// Top-right corner of the clock: amber dots when nothing has arrived from the
+// workflow for 5 minutes, a red x when WiFi is down. Three rows high, which is
+// free above the time on every layout.
+void drawClockMarker() {
+  switch (mfw::clockMarker(WiFi.status() == WL_CONNECTED, millis() - lastDisplayPush)) {
+    case mfw::ClockMarker::NoData:
+      for (int i = 0; i < 3; i++) canvas->drawPixel(panelW - 2 - 2 * i, 1, COLOR_DESCEND);
+      break;
+    case mfw::ClockMarker::NoWifi:
+      for (int i = 0; i < 3; i++) {
+        canvas->drawPixel(panelW - 4 + i, i, COLOR_EMERGENCY);
+        canvas->drawPixel(panelW - 2 - i, i, COLOR_EMERGENCY);
+      }
+      break;
+    case mfw::ClockMarker::None:
+      break;
+  }
+}
+
 // Idle screen shown whenever there's no aircraft payload loaded (i.e. after
 // /api/clear, or before the first /api/display). NTP sync runs in the
 // background from setupNTP(); until getLocalTime() first succeeds, this
@@ -134,6 +184,7 @@ void drawClock() {
   canvas->fillScreen(0);
   canvas->setTextWrap(false);
   canvas->setTextColor(textColor);
+  drawClockMarker();
 
   struct tm timeinfo;
   if (!getLocalTime(&timeinfo, 100)) {

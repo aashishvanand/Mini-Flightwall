@@ -78,7 +78,8 @@ void stopSetupAp() {
   dnsServer.stop();
   WiFi.softAPdisconnect(true);  // AP off, STA stays
   setupApActive = false;
-  consoleLog.println("Setup hotspot: closed (back on WiFi)");
+  setupByButton = false;
+  consoleLog.println("Setup hotspot: closed (on WiFi)");
 }
 
 // From loop(), every iteration.
@@ -89,7 +90,9 @@ void serviceSetupAp(bool wifiUp) {
   else if (wifiDownSince == 0) wifiDownSince = millis() | 1;
 
   bool phoneOnHotspot = setupApActive && WiFi.softAPgetStationNum() > 0;
-  if (setupApActive && wifiUp && !phoneOnHotspot && !setupRebootAt) stopSetupAp();
+  bool buttonWait = setupByButton && millis() - setupByButtonAt < BUTTON_SETUP_MS;
+  if (setupApActive && wifiUp && !phoneOnHotspot && !setupRebootAt && !buttonWait) stopSetupAp();
+  if (setupByButton && !buttonWait && !phoneOnHotspot) setupByButton = false;
   if (!setupApActive && !wifiUp && wifiSsid.length() && millis() - wifiDownSince >= SETUP_AP_REOPEN_MS) {
     consoleLog.println("WiFi down for 5 minutes -- reopening the setup hotspot");
     startSetupAp();
@@ -121,10 +124,17 @@ bool captiveRedirect() {
   return true;
 }
 
+// The setup page sets a new admin login: none is stored yet, or the hotspot was
+// opened with the BOOT button (a forgotten login).
+bool setupNeedsAdmin() {
+  return usingDefaultCreds() || (setupByButton && fromSetupAp());
+}
+
 // Plain HTML + /setup.js, nothing from FATFS: the admin console may not be
 // deployed yet on a freshly flashed board. The script is a separate file
 // because the CSP (addSecurityHeaders()) allows no inline script.
-// %NEED_ADMIN% is replaced with 1/0, %PANEL% with the saved panel size.
+// %NEED_ADMIN% is replaced with 1/0, %PANEL% with the saved panel size, and
+// %KEEP_WIFI% with 1 if the network name may stay empty (keeps the saved one).
 static const char SETUP_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -141,9 +151,9 @@ button.sec{background:#2a2e36;color:#e8e8e8;font-weight:400}
 #nets div{padding:10px;border-bottom:1px solid #222;display:flex;justify-content:space-between;cursor:pointer}
 #nets div:last-child{border-bottom:0}#nets small{color:#888}
 .err{color:#ff7070;font-size:.85em}#msg{margin-top:16px}h2{font-size:1em;margin:24px 0 0}
-</style></head><body><main id="m" data-need-admin="%NEED_ADMIN%" data-panel="%PANEL%">
+</style></head><body><main id="m" data-need-admin="%NEED_ADMIN%" data-panel="%PANEL%" data-keep-wifi="%KEEP_WIFI%">
 <h1>Mini Flightwall setup</h1>
-<p>Choose the WiFi network the display should join.</p>
+<p>Choose the WiFi network the display should join.<span id="keep" hidden> Leave the name empty to keep the current one.</span></p>
 <button class="sec" type="button" id="scan">Scan for networks</button>
 <div id="nets" hidden></div>
 <form id="f">
@@ -178,6 +188,7 @@ static const char SETUP_JS[] PROGMEM = R"JS(
 const needAdmin=document.getElementById('m').dataset.needAdmin==='1';
 const $=id=>document.getElementById(id);
 $('panel').value=document.getElementById('m').dataset.panel;
+if($('m').dataset.keepWifi==='1'){$('ssid').required=false;$('keep').hidden=false;}
 $(needAdmin?'newAdmin':'curAdmin').hidden=false;
 $(needAdmin?'adminPassword':'currentPassword').required=true;
 function scan(){
@@ -220,7 +231,8 @@ void handleSetupPage() {
     return;
   }
   String page = FPSTR(SETUP_PAGE);
-  page.replace("%NEED_ADMIN%", usingDefaultCreds() ? "1" : "0");
+  page.replace("%NEED_ADMIN%", setupNeedsAdmin() ? "1" : "0");
+  page.replace("%KEEP_WIFI%", setupNeedsAdmin() && wifiSsid.length() ? "1" : "0");
   page.replace("%PANEL%", mfw::panelSpec(cfgPanel).name);
   server.send(200, "text/html", page);
 }
@@ -231,7 +243,7 @@ void handleSetupJs() {
 }
 
 // Length-independent compare for the current-password check.
-static bool sameSecret(const String &a, const String &b) {
+bool sameSecret(const String &a, const String &b) {
   size_t n = max(a.length(), b.length());
   uint8_t diff = a.length() != b.length();
   for (size_t i = 0; i < n; i++)
@@ -241,13 +253,14 @@ static bool sameSecret(const String &a, const String &b) {
 
 // POST /api/setup (form-encoded): ssid, password, optional panel ("64x32"
 // etc., applied by the reboot), and adminUser/adminPassword (required while
-// no admin password is set). From the setup hotspot a board
+// no admin password is set, or after opening the hotspot with the BOOT button;
+// ssid may then be empty, to keep the saved network). From the setup hotspot a board
 // that already has an admin password also needs currentPassword; from the
 // home network it needs the admin login (requireAuth()). Saves, answers,
 // then reboots onto the new network.
 void handleSetupSave() {
   addSecurityHeaders();
-  bool needAdmin = usingDefaultCreds();
+  bool needAdmin = setupNeedsAdmin();
   if (fromSetupAp()) {
     if (!originAllowed()) {
       server.send(403, "application/json", "{\"error\":\"cross-origin request rejected\"}");
@@ -264,6 +277,10 @@ void handleSetupSave() {
 
   String ssid = server.arg("ssid");
   String password = server.arg("password");
+  if (needAdmin && ssid.isEmpty() && wifiSsid.length()) {
+    ssid = wifiSsid;
+    password = wifiPass;
+  }
   String user = server.arg("adminUser");
   String newPass = server.arg("adminPassword");
   ssid.trim();

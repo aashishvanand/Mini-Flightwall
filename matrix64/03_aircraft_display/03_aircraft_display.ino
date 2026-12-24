@@ -84,6 +84,8 @@
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Adafruit_GFX.h>
 #include <time.h>
+#include <atomic>
+#include <climits>
 #include <mbedtls/base64.h>
 #include "FS.h"
 #include "FFat.h"
@@ -132,11 +134,13 @@ void loadCredentials();
 void startSetupAp();
 void serviceSetupAp(bool wifiUp);
 bool captiveRedirect();
+bool sameSecret(const String &a, const String &b);
 void drawSetupScreen();
 bool fromSetupAp();
 void handleSetupPage();
 void handleSetupJs();
 void handleSetupSave();
+void drawBootScreen(const char *step, const String &detail);
 // Overrides the core's weak C function (see the OTA rollback section).
 extern "C" bool verifyRollbackLater();
 
@@ -153,7 +157,7 @@ extern "C" bool verifyRollbackLater();
 // below (see parseVersion()/isVersionOlder()). Not read from a git tag or
 // any build-time codegen -- this is a plain Arduino sketch with no such
 // step -- so it's a plain literal you edit by hand alongside the change.
-#define FIRMWARE_VERSION "1.7.0"
+#define FIRMWARE_VERSION "1.8.0"
 
 #define LOG_BUFFER_SIZE 4096
 class Logger : public Print {
@@ -306,6 +310,8 @@ String cfgHostname;          // WiFi.setHostname() -- takes effect on next boot
 uint8_t cfgBrightness;       // dma_display->setBrightness8() -- live immediately (day/default value)
 bool cfgTzOverrideEnabled;   // true = skip fetchTimezoneOffset(), use cfgTzOverrideOffsetSec
 long cfgTzOverrideOffsetSec; // manual UTC offset in seconds, only used if the above is true
+String cfgTzRule;            // the chosen zone's POSIX daylight-saving rule; wins over the offset. "" = none
+String cfgTzZone;            // its name, for the Config tab
 bool cfgNightModeEnabled;    // true = dim to cfgNightBrightness between cfgNightStartHour/EndHour
 uint8_t cfgNightBrightness;  // brightness during the night window
 uint8_t cfgNightStartHour;   // 0-23, local time (per the resolved/overridden timezone)
@@ -338,6 +344,8 @@ void loadConfig() {
   cfgBrightness = prefs.getUChar("brightness", DEFAULT_BRIGHTNESS);
   cfgTzOverrideEnabled = prefs.getBool("tzOverride", false);
   cfgTzOverrideOffsetSec = prefs.getLong("tzOffsetSec", TIMEZONE_OFFSET_SEC_FALLBACK);
+  cfgTzRule = prefs.getString("tzRule", "");
+  cfgTzZone = prefs.getString("tzZone", "");
   cfgNightModeEnabled = prefs.getBool("nightEnabled", false);
   cfgNightBrightness = prefs.getUChar("nightBright", DEFAULT_NIGHT_BRIGHTNESS);
   cfgNightStartHour = prefs.getUChar("nightStart", DEFAULT_NIGHT_START_HOUR);
@@ -382,7 +390,8 @@ unsigned long overheadCueStartMs = 0;
 // Playlist: a push may carry up to MAX_PLAYLIST aircraft ({"aircraft": [...]},
 // or a bare single object as before). Each is parsed once into display-ready
 // lines and its decoded icon; the panel shows one at a time (copied into the
-// line* globals above by showEntry()) and moves on every PLAYLIST_SLOT_MS.
+// line* globals above by showEntry()) and moves on after PLAYLIST_SLOT_MS, or
+// once the city row has scrolled through (mfw::playlistShouldAdvance()).
 // The next push replaces the whole list.
 // PlaylistEntry lives in playlist_entry.h: the Arduino builder puts its
 // generated function prototypes above any struct defined in an .ino.
@@ -395,6 +404,8 @@ int playlistCount = 0;
 int playlistIndex = -1;  // entry on screen; -1 = none
 bool playlistHold = false;  // an emergency entry is listed: no rotation
 unsigned long playlistShownAt = 0;
+mfw::PlaylistTurns playlistTurns;
+bool cityPassDone = false;  // the city row has scrolled through once since this entry came up
 String lineMake = "";
 String lineModelShort = "";
 String lineTail = "";
@@ -423,6 +434,7 @@ unsigned long lastScroll = 0;
 // board shows its address for READY_SHOW_MS, then the idle clock until the
 // first real push.
 unsigned long lastDisplayPush = 0;
+bool pushStale = false;  // that was over STALE_TIMEOUT_MS ago, and the panel went back to the clock
 // "READY <address>" is on the city row since this millis(); 0 = not showing.
 // It counts as content, so loop() takes it down after READY_SHOW_MS to let the
 // clock through when no push arrives.
@@ -448,14 +460,25 @@ bool fatMounted = false;
 
 bool mdnsStarted = false;
 
-// The UTC offset actually in use, and where it came from ("manual", "auto",
-// "fallback") -- reported by /api/status. Auto offsets are re-resolved once a
-// day from loop() (see refreshTimezoneIfDue()), so a long-running board picks
-// up a DST change within a day instead of at its next reboot.
+// Where the clock's offset came from, reported by /api/status: "manual",
+// "auto" (looked up), "saved" (the last one looked up, from an earlier boot)
+// or "fallback" (TIMEZONE_OFFSET_SEC_FALLBACK: never looked up). Auto offsets
+// are looked up again once a day (serviceTimezone()), so a long-running board
+// picks up a DST change within a day instead of at its next reboot.
 long activeTzOffsetSec = TIMEZONE_OFFSET_SEC_FALLBACK;
 const char *tzSource = "fallback";
 unsigned long lastTzResolve = 0;
-#define TZ_REFRESH_MS (24UL * 60 * 60 * 1000)
+unsigned tzFailures = 0;    // lookups failed in a row
+bool tzEverTried = false;   // this boot
+
+// Holding the BOOT button (GPIO0) opens the setup hotspot, to set a new admin
+// login without the old one: whoever does that is standing at the board.
+#define BOOT_BUTTON_PIN 0
+#define BOOT_HOLD_MS (10UL * 1000)
+#define BUTTON_SETUP_MS (10UL * 60 * 1000)  // the hotspot closes again if nobody joins it
+mfw::HoldDetector bootButton(BOOT_HOLD_MS);
+bool setupByButton = false;
+unsigned long setupByButtonAt = 0;
 
 // Upper bound for a /api/display body. The current payload is ~2KB (most of
 // it the 1536-char iconData); anything far bigger is a mistake or abuse.
@@ -541,13 +564,15 @@ void setup() {
   initPanelGeometry();    // panelW/panelH/layout for the configured panel
   checkPendingImage();    // logs whether this is an OTA image awaiting
                           // verification (see markImageValidIfHealthy())
+  setupMatrix();          // before anything slow, so the panel shows progress
+  drawBootScreen("STARTING", FIRMWARE_VERSION);
   setupFatFS();           // internal flash -- serves the admin console (see
                            // handleWebStatic()); no DMA-unsafe window
   setupWiFi();
   setupMDNS();
   setupNTP();
-  setupMatrix();
-  if (lineCity.length()) readyShownAt = millis(); // the panel is on from here
+  if (lineCity.length()) readyShownAt = millis();
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   setupServer();
   setupWatchdog();          // deliberately last -- see that function's comment
                              // for why (everything above here can legitimately
@@ -594,6 +619,12 @@ void loop() {
     }
   }
   wifiWasConnected = wifiUp;
+  if (bootButton.update(digitalRead(BOOT_BUTTON_PIN) == LOW, millis())) {
+    consoleLog.println("BOOT button held -- opening the setup hotspot; a new admin login can be set there");
+    setupByButton = true;
+    setupByButtonAt = millis();
+    startSetupAp();
+  }
   serviceSetupAp(wifiUp);
 
   server.handleClient();
@@ -605,10 +636,11 @@ void loop() {
   // is old. lastDisplayPush == 0 means no push has landed yet this boot --
   // nothing to time out from, so that case is skipped (the address shown at
   // boot has its own timer, below).
-  if (lastDisplayPush != 0 && (unsigned long)(millis() - lastDisplayPush) >= STALE_TIMEOUT_MS) {
+  // lastDisplayPush keeps its value, so the admin console can say how old it is.
+  if (lastDisplayPush != 0 && !pushStale && (unsigned long)(millis() - lastDisplayPush) >= STALE_TIMEOUT_MS) {
     consoleLog.println("No display push in STALE_TIMEOUT_MS -- falling back to clock");
     clearAircraftState();
-    lastDisplayPush = 0; // don't re-trigger every loop() until the next real push
+    pushStale = true;
   }
 
   if (readyShownAt && millis() - readyShownAt >= READY_SHOW_MS) {
@@ -620,11 +652,11 @@ void loop() {
                       lineModelShort.length() || lineTail.length() || lineIata.length() || lineCity.length();
 
   markImageValidIfHealthy();
-  refreshTimezoneIfDue(!haveContent);
+  serviceTimezone();
 
   unsigned long now = millis();
-  if (setupApActive && !wifiUp) {
-    // Not on WiFi, setup hotspot up: the panel shows how to join it.
+  if (setupApActive && (!wifiUp || setupByButton)) {
+    // Setup hotspot up, and not on WiFi or opened by hand: the panel shows how to join it.
     if (now - lastScroll < 500) return;
     lastScroll = now;
     drawSetupScreen();
@@ -639,12 +671,5 @@ void loop() {
     drawClock();
   }
 
-  // Flip to the back buffer, then wait one frame period for the swap to
-  // actually take visual effect before blitting the freshly-drawn canvas --
-  // flipDMABuffer() queues the swap for the next DMA scan pass rather than
-  // applying it synchronously, so drawing immediately after it would race
-  // the still-in-flight previous frame.
-  dma_display->flipDMABuffer();
-  delay(1000 / dma_display->calculated_refresh_rate);
-  dma_display->drawRGBBitmap(0, 0, canvas->getBuffer(), panelW, panelH);
+  showCanvas();
 }

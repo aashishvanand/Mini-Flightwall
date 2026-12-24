@@ -9,7 +9,7 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { postConfig } from '../api.js';
-import { labelForZone, listTimeZones, offsetStringForZone } from '../timezones.js';
+import { labelForZone, listTimeZones, offsetStringForZone, posixRuleForZone } from '../timezones.js';
 
 function fmtOffset(sec) {
   const sign = sec < 0 ? '-' : '+';
@@ -32,7 +32,8 @@ const EMPTY_FORM = {
   hostname: '',
   brightness: '',
   tzOverrideEnabled: false,
-  tzZone: null, // client-side only, for the Autocomplete -- the board only ever stores/sends tzOffset
+  tzZone: null,
+  tzRule: '', // the zone's daylight-saving rule; '' = fixed offset
   tzOffset: '',
   nightModeEnabled: false,
   nightBrightness: '',
@@ -67,7 +68,8 @@ export default function ConfigForm({ status }) {
       hostname: status.hostname,
       brightness: status.brightness,
       tzOverrideEnabled: status.tzOverrideEnabled,
-      tzZone: null, // the board only stores a raw offset, not which zone it came from -- starts unselected
+      tzZone: status.tzZone || null, // firmware before 1.8.0 stores only the offset
+      tzRule: status.tzRule || '',
       // The offset actually in use (auto-resolved, manual or fallback).
       tzOffset: fmtOffset(status.activeTzOffsetSec ?? status.tzOffsetSec),
       nightModeEnabled: status.nightModeEnabled,
@@ -103,6 +105,9 @@ export default function ConfigForm({ status }) {
     return m;
   }, [zones]);
 
+  // null = the zone changes its clocks, but not by a rule the board can follow.
+  const zoneRule = useMemo(() => (form.tzZone ? posixRuleForZone(form.tzZone) : ''), [form.tzZone]);
+
   const save = (e) => {
     e.preventDefault();
     if (saving) return;
@@ -116,6 +121,9 @@ export default function ConfigForm({ status }) {
       brightness: form.brightness,
       tzOverrideEnabled: form.tzOverrideEnabled,
       tzOffset: form.tzOffset,
+      // Firmware before 1.8.0 ignores these two.
+      tzRule: form.tzRule,
+      tzZone: form.tzZone ?? '',
       nightModeEnabled: form.nightModeEnabled,
       nightBrightness: form.nightBrightness,
       nightStart: form.nightStart,
@@ -191,8 +199,8 @@ export default function ConfigForm({ status }) {
             setForm((f) => ({
               ...f,
               tzZone: zone,
-              // Autofills the raw offset the board actually stores -- still
-              // editable below for a custom/non-IANA offset.
+              tzRule: (zone && posixRuleForZone(zone)) || '',
+              // Autofills the offset -- still editable below for a custom one.
               tzOffset: zone ? offsetStringForZone(zone) ?? f.tzOffset : f.tzOffset,
             }));
           }}
@@ -203,10 +211,20 @@ export default function ConfigForm({ status }) {
           size="small"
           placeholder="+8:00"
           value={form.tzOffset}
-          onChange={set('tzOffset')}
+          // A typed offset is no longer the chosen zone.
+          onChange={(e) => setForm((f) => ({ ...f, tzOffset: e.target.value, tzZone: null, tzRule: '' }))}
           disabled={!form.tzOverrideEnabled}
           {...fieldProps('tzOffset', status?.tzSource ? `currently ${status.tzSource}` : undefined)}
         />
+        {form.tzOverrideEnabled && (
+          <Typography variant="caption" color="text.secondary">
+            {form.tzRule
+              ? 'Daylight saving is handled on the board.'
+              : zoneRule === null
+                ? "This zone's clock changes follow no fixed rule: the offset stays as it is until you save again."
+                : 'Fixed offset, no daylight saving.'}
+          </Typography>
+        )}
       </Stack>
 
       <TextField

@@ -52,7 +52,7 @@ bool requireAuth(bool isWrite) {
     return false;
   }
   if (isWrite && usingDefaultCreds()) {
-    server.send(403, "application/json", "{\"error\":\"set an admin password first (setup page, or ADMIN_PASSWORD in secrets.h) -- writes are disabled until one is set\"}");
+    server.send(403, "application/json", "{\"error\":\"set an admin password first: hold the BOOT button for 10 seconds and join the hotspot the panel shows -- writes are disabled until one is set\"}");
     return false;
   }
   if (!server.authenticate(adminUser.c_str(), adminPass.c_str())) {
@@ -81,6 +81,8 @@ void handleConfig() {
   cur.brightness = cfgBrightness;
   cur.tzOverride = cfgTzOverrideEnabled;
   cur.tzOffsetSec = cfgTzOverrideOffsetSec;
+  cur.tzRule = cfgTzRule.c_str();
+  cur.tzZone = cfgTzZone.c_str();
   cur.nightMode = cfgNightModeEnabled;
   cur.nightBrightness = cfgNightBrightness;
   cur.nightStart = cfgNightStartHour;
@@ -119,6 +121,8 @@ void handleConfig() {
   if (n.brightness != cur.brightness) { cfgBrightness = n.brightness; prefs.putUChar("brightness", cfgBrightness); }
   if (n.tzOverride != cur.tzOverride) { cfgTzOverrideEnabled = n.tzOverride; prefs.putBool("tzOverride", n.tzOverride); }
   if (n.tzOffsetSec != cur.tzOffsetSec) { cfgTzOverrideOffsetSec = n.tzOffsetSec; prefs.putLong("tzOffsetSec", n.tzOffsetSec); }
+  if (n.tzRule != cur.tzRule) { cfgTzRule = n.tzRule.c_str(); prefs.putString("tzRule", cfgTzRule); }
+  if (n.tzZone != cur.tzZone) { cfgTzZone = n.tzZone.c_str(); prefs.putString("tzZone", cfgTzZone); }
   if (n.nightMode != cur.nightMode) { cfgNightModeEnabled = n.nightMode; prefs.putBool("nightEnabled", n.nightMode); }
   if (n.nightBrightness != cur.nightBrightness) { cfgNightBrightness = n.nightBrightness; prefs.putUChar("nightBright", cfgNightBrightness); }
   if (n.nightStart != cur.nightStart) { cfgNightStartHour = n.nightStart; prefs.putUChar("nightStart", cfgNightStartHour); }
@@ -151,6 +155,38 @@ void handleConfig() {
   server.send(200, "application/json", out);
 }
 
+// POST /api/login (form-encoded currentPassword, adminUser, adminPassword):
+// changes the admin login, effective at once. The current password is asked for
+// again on top of the Basic Auth login, which a browser keeps sending by itself.
+void handleLoginSave() {
+  addSecurityHeaders();
+  if (!requireAuth()) return;
+  String user = server.arg("adminUser");
+  String pass = server.arg("adminPassword");
+  user.trim();
+  JsonDocument doc;
+  JsonObject errors = doc["errors"].to<JsonObject>();
+  if (!sameSecret(server.arg("currentPassword"), adminPass)) {
+    delay(1000);  // slows guessing
+    errors["currentPassword"] = "wrong password";
+  }
+  if (!mfw::isValidAdminUser(user.c_str())) errors["adminUser"] = "1-32 characters, no spaces or ':'";
+  if (!mfw::isValidAdminPassword(pass.c_str())) errors["adminPassword"] = "8-64 characters, not 'changeme'";
+  bool ok = errors.size() == 0;
+  if (ok) {
+    doc.remove("errors");
+    adminUser = user;
+    adminPass = pass;
+    prefs.putString("adminUser", user);
+    prefs.putString("adminPass", pass);
+    consoleLog.println("Admin: login changed from the admin console");
+  }
+  doc["ok"] = ok;
+  String out;
+  serializeJson(doc, out);
+  server.send(ok ? 200 : 422, "application/json", out);
+}
+
 void handleReboot() {
   addSecurityHeaders();
   if (!requireAuth()) return;
@@ -169,6 +205,7 @@ void setupServer() {
   server.collectHeaders(headerKeys, 1);
   server.on("/", HTTP_GET, handleWebStatic);
   server.on("/api/config", HTTP_POST, handleConfig);
+  server.on("/api/login", HTTP_POST, handleLoginSave);
   server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/log", HTTP_GET, handleLog);

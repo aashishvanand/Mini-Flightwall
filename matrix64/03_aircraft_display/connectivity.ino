@@ -19,6 +19,7 @@ void setupFatFS() {
   if (FFat.begin(false)) {
     fatMounted = true;
   } else if (!prefs.getBool("fatOk", false)) {
+    drawBootScreen("FORMATTING", "PLEASE WAIT");
     consoleLog.println("FATFS: first mount on this partition -- formatting (~22MB, may take a while)...");
     fatMounted = FFat.begin(true);
   } else {
@@ -105,6 +106,7 @@ void setupWiFi() {
   }
   WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   consoleLog.printf("Connecting to %s", wifiSsid.c_str());
+  drawBootScreen("WIFI", wifiSsid);
   // Bounded, not infinite: setupWatchdog() runs before this (see setup()),
   // and an AP that's simply down would otherwise spin here forever with
   // nothing feeding the watchdog -- exactly the kind of hang it exists to
@@ -131,14 +133,13 @@ void setupWiFi() {
   }
 }
 
+// ---- Timezone ----
+//
 // Resolves the UTC offset for wherever the board's WAN IP currently
 // geolocates to -- no lat/lon needed, no API key, and it means moving the
 // board to a new city no longer means editing a #define and reflashing.
 // TLS validated against the ESP32 core's built-in CA bundle (see
 // useBuiltinCACertBundle() above), not setInsecure().
-// Returns false (leaving *offsetSec untouched) on any failure -- network
-// down, an API down/rate-limited, unexpected JSON shape -- so the caller
-// can fall back to TIMEZONE_OFFSET_SEC_FALLBACK.
 //
 // Two hops, both to timeapi.io (previously worldtimeapi.org/api/ip -- a
 // single hop, but a small hobby-run service with a documented history of
@@ -151,166 +152,140 @@ void setupWiFi() {
 //   2. timeapi.io/api/timezone/ip?ipAddress=<that ip> -- currentUtcOffset
 //      already has any active DST shift folded in (distinct from
 //      standardUtcOffset, which doesn't), so this is one field, not two to
-//      sum, and configTime() below doesn't need Timezone.h's POSIX-TZ DST
-//      rule parsing.
+//      sum.
 //
-// Runs at boot from setupNTP() and then once a day from loop() (see
-// refreshTimezoneIfDue()), so a DST transition is picked up within a day.
+// Runs in its own task, so a slow server neither stops the scrolling nor keeps
+// loop() from feeding the watchdog. The task touches nothing but tzLookup, and
+// loop() reads that only once `done` is set.
 //
 // http.setTimeout() doesn't cover the TLS handshake, which may otherwise take
-// 120s -- four times the watchdog's limit -- against a server that accepts the
-// connection and then stalls. Hence setHandshakeTimeout() on both clients, and
-// a watchdog feed between the two requests.
+// 120s, hence setHandshakeTimeout().
 #define TZ_HANDSHAKE_TIMEOUT_SEC 8
 
-bool fetchTimezoneOffset(long *offsetSec) {
-  String publicIp;
-  {
-    WiFiClientSecure client;
-    client.useBuiltinCACertBundle();
-    client.setHandshakeTimeout(TZ_HANDSHAKE_TIMEOUT_SEC);
-    HTTPClient http;
-    http.setTimeout(8000);
-    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-    if (!http.begin(client, "https://api.ipify.org")) {
-      consoleLog.println("Timezone lookup: failed to start ipify request");
-      return false;
-    }
-    int code = http.GET();
-    if (code != HTTP_CODE_OK) {
-      consoleLog.printf("Timezone lookup: ipify HTTP %d\n", code);
-      http.end();
-      return false;
-    }
-    publicIp = http.getString();
-    http.end();
-    publicIp.trim();
-    if (publicIp.length() == 0) {
-      consoleLog.println("Timezone lookup: empty IP from ipify");
-      return false;
-    }
-  }
+struct TzLookup {
+  volatile bool running = false;
+  std::atomic<bool> done{false};
+  bool ok = false;
+  long offsetSec = 0;
+  char message[96] = "";  // for the log, which only loop() may write to
+};
+TzLookup tzLookup;
 
-  // At boot this runs before setupWatchdog(), when this task isn't watched yet.
-  if (esp_task_wdt_status(NULL) == ESP_OK) esp_task_wdt_reset();
-
+static bool tzHttpGet(const char *url, String *body) {
   WiFiClientSecure client;
   client.useBuiltinCACertBundle();
   client.setHandshakeTimeout(TZ_HANDSHAKE_TIMEOUT_SEC);
   HTTPClient http;
   http.setTimeout(8000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  String url = "https://timeapi.io/api/timezone/ip?ipAddress=" + publicIp;
   if (!http.begin(client, url)) {
-    consoleLog.println("Timezone lookup: failed to start timeapi.io request");
+    snprintf(tzLookup.message, sizeof(tzLookup.message), "could not start the request");
     return false;
   }
-
   int code = http.GET();
-  if (code != HTTP_CODE_OK) {
-    consoleLog.printf("Timezone lookup: timeapi.io HTTP %d\n", code);
-    http.end();
-    return false;
-  }
-
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, http.getStream());
+  if (code == HTTP_CODE_OK) *body = http.getString();
+  else snprintf(tzLookup.message, sizeof(tzLookup.message), "%.40s: HTTP %d", url, code);
   http.end();
-  if (err) {
-    consoleLog.printf("Timezone lookup: bad JSON (%s)\n", err.c_str());
-    return false;
-  }
+  return code == HTTP_CODE_OK;
+}
 
-  if (!doc["currentUtcOffset"]["seconds"].is<long>()) {
-    consoleLog.println("Timezone lookup: response missing currentUtcOffset.seconds");
+static bool fetchTimezoneOffset() {
+  String ip;
+  if (!tzHttpGet("https://api.ipify.org", &ip)) return false;
+  ip.trim();
+  IPAddress parsed;
+  if (!parsed.fromString(ip)) {
+    snprintf(tzLookup.message, sizeof(tzLookup.message), "ipify sent no IP address");
     return false;
   }
-  *offsetSec = doc["currentUtcOffset"]["seconds"];
-  const char *tzName = doc["timeZone"] | "unknown";
-  consoleLog.printf("Timezone lookup: %s, UTC%+ld:%02ld\n", tzName, *offsetSec / 3600, labs(*offsetSec / 60) % 60);
+  String body;
+  if (!tzHttpGet(("https://timeapi.io/api/timezone/ip?ipAddress=" + ip).c_str(), &body)) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, body) || !doc["currentUtcOffset"]["seconds"].is<long>()) {
+    snprintf(tzLookup.message, sizeof(tzLookup.message), "timeapi.io: no currentUtcOffset.seconds");
+    return false;
+  }
+  tzLookup.offsetSec = doc["currentUtcOffset"]["seconds"];
+  snprintf(tzLookup.message, sizeof(tzLookup.message), "%.60s", doc["timeZone"] | "unknown");
   return true;
 }
 
-// Called once at boot, after WiFi is up. NTP sync happens in the background;
-// the clock screen (drawClock) just shows "SYNCING..." until getLocalTime()
-// first succeeds, so we don't need to block setup() waiting for it.
-void setupNTP() {
-  long offsetSec = TIMEZONE_OFFSET_SEC_FALLBACK;
-  if (WiFi.status() != WL_CONNECTED) {
-    // Setup hotspot / WiFi down: no lookup or sync wait (both would just time
-    // out). SNTP syncs by itself once WiFi is up, and the auto offset is
-    // marked due so refreshTimezoneIfDue() resolves it then.
-    if (cfgTzOverrideEnabled) offsetSec = cfgTzOverrideOffsetSec;
-    tzSource = cfgTzOverrideEnabled ? "manual" : "fallback";
-    activeTzOffsetSec = offsetSec;
-    lastTzResolve = millis() - TZ_REFRESH_MS;
-    configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
-    consoleLog.println("NTP: no WiFi yet -- the clock syncs once connected");
-    return;
-  }
-  if (cfgTzOverrideEnabled) {
-    // Manual override set via the admin page (POST /api/config) -- skip the
-    // IP-geolocation lookup entirely rather than have it silently win a race
-    // against a value the user explicitly chose.
-    offsetSec = cfgTzOverrideOffsetSec;
-    tzSource = "manual";
-    consoleLog.printf("Timezone: manual override, UTC%+ld:%02ld\n", offsetSec / 3600, labs(offsetSec / 60) % 60);
-  } else if (fetchTimezoneOffset(&offsetSec)) {
-    tzSource = "auto";
-  } else {
-    consoleLog.printf("Timezone lookup failed -- falling back to UTC%+ld:%02ld\n",
-                   TIMEZONE_OFFSET_SEC_FALLBACK / 3600, (TIMEZONE_OFFSET_SEC_FALLBACK / 60) % 60);
-    offsetSec = TIMEZONE_OFFSET_SEC_FALLBACK;
-    tzSource = "fallback";
-  }
-  activeTzOffsetSec = offsetSec;
-  lastTzResolve = millis();
-  // dst_offset is already folded into offsetSec above (or n/a on the
-  // fallback path), so daylightOffset is always 0 here.
-  // cfgNtpServer is the admin-configurable primary server (Config tab,
-  // validated by isPlausibleNtpServer()); "time.nist.gov" stays a fixed
-  // secondary regardless, so a bad/unreachable primary still has a
-  // fallback instead of leaving the clock unsynced entirely.
-  configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
-  // configTime() only starts the SNTP exchange -- it returns immediately,
-  // before any reply has actually arrived over UDP. Anything TLS-validated
-  // after this (WiFiClientSecure's cert-validity check reads the system
-  // clock) would "fail" with a generic HTTP -1 while it's still stuck at
-  // the Unix epoch. Block
-  // briefly for the clock to actually cross a sane recent date -- 10s is
-  // comfortably more than NTP normally takes on a healthy connection --
-  // rather than just logging that configTime() was *called*.
-  time_t now = time(nullptr);
-  unsigned long waitStart = millis();
-  const time_t SANE_EPOCH = 1700000000; // 2023-11-14 -- just needs to be well past 1970
-  while (now < SANE_EPOCH && millis() - waitStart < 10000) {
-    delay(200);
-    now = time(nullptr);
-  }
-  if (now < SANE_EPOCH) {
-    consoleLog.println("NTP: time did not sync within 10s -- the clock screen will show SYNCING... until it does");
-  } else {
-    consoleLog.println("NTP configured");
-  }
+static void tzLookupTask(void *) {
+  tzLookup.ok = fetchTimezoneOffset();  // its objects are gone before vTaskDelete(), which runs no destructors
+  tzLookup.done = true;
+  vTaskDelete(NULL);
 }
 
-// Daily re-resolve of an auto (IP-geolocated) offset. Blocks for up to two
-// HTTPS round-trips, so it waits for the idle clock screen (or an hour past
-// due at most) and feeds the watchdog first.
-void refreshTimezoneIfDue(bool idle) {
-  if (cfgTzOverrideEnabled || WiFi.status() != WL_CONNECTED) return;
-  unsigned long since = millis() - lastTzResolve;
-  if (since < TZ_REFRESH_MS || (!idle && since < TZ_REFRESH_MS + 3600000UL)) return;
-  lastTzResolve = millis();
-  esp_task_wdt_reset();
-  long offsetSec;
-  if (fetchTimezoneOffset(&offsetSec)) {
-    tzSource = "auto";
-    if (offsetSec != activeTzOffsetSec) {
-      consoleLog.printf("Timezone: offset changed to UTC%+ld:%02ld, re-applying\n", offsetSec / 3600, labs(offsetSec / 60) % 60);
-      activeTzOffsetSec = offsetSec;
-      configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
-    }
+// Fixed offset (no rule): dst_offset is already folded into offsetSec.
+// cfgNtpServer is the admin-configurable primary server (Config tab,
+// validated by isPlausibleNtpServer()); "time.nist.gov" stays a fixed
+// secondary regardless, so a bad/unreachable primary still has a
+// fallback instead of leaving the clock unsynced entirely.
+static void applyTzOffset(long offsetSec, const char *source) {
+  activeTzOffsetSec = offsetSec;
+  tzSource = source;
+  configTime(offsetSec, 0, cfgNtpServer.c_str(), "time.nist.gov");
+}
+
+// The offset the clock is using right now: with a rule it changes over the year.
+long currentTzOffsetSec() {
+  if (!cfgTzOverrideEnabled || cfgTzRule.isEmpty()) return activeTzOffsetSec;
+  time_t now = time(nullptr);
+  struct tm local, utc;
+  localtime_r(&now, &local);
+  gmtime_r(&now, &utc);
+  return mfw::utcOffsetSec(local, utc);
+}
+
+// Called once at boot. Nothing here waits: SNTP syncs in the background (also
+// if WiFi only comes up later), the clock screen shows "SYNCING..." until it
+// has, and an auto offset is looked up from loop() (serviceTimezone()). Until
+// then the clock uses the last offset looked up.
+void setupNTP() {
+  if (cfgTzOverrideEnabled && cfgTzRule.length()) {
+    tzSource = "manual";
+    activeTzOffsetSec = cfgTzOverrideOffsetSec;
+    configTzTime(cfgTzRule.c_str(), cfgNtpServer.c_str(), "time.nist.gov");
+    consoleLog.printf("Timezone: %s (%s)\n", cfgTzZone.c_str(), cfgTzRule.c_str());
+    return;
   }
-  esp_task_wdt_reset();
+  if (cfgTzOverrideEnabled) applyTzOffset(cfgTzOverrideOffsetSec, "manual");
+  else if (prefs.isKey("tzLastAuto")) applyTzOffset(prefs.getLong("tzLastAuto", TIMEZONE_OFFSET_SEC_FALLBACK), "saved");
+  else applyTzOffset(TIMEZONE_OFFSET_SEC_FALLBACK, "fallback");
+  consoleLog.printf("Timezone: %s, UTC%+.2f\n", tzSource, activeTzOffsetSec / 3600.0);
+}
+
+// From loop(): starts a lookup when one is due (at once after boot, then daily;
+// sooner after a failure, see mfw::tzRetryMs()) and applies its result.
+void serviceTimezone() {
+  if (tzLookup.running) {
+    if (!tzLookup.done) return;
+    tzLookup.running = false;
+    lastTzResolve = millis();
+    if (tzLookup.ok) {
+      tzFailures = 0;
+      consoleLog.printf("Timezone lookup: %s, UTC%+.2f\n", tzLookup.message, tzLookup.offsetSec / 3600.0);
+      if (prefs.getLong("tzLastAuto", LONG_MIN) != tzLookup.offsetSec) prefs.putLong("tzLastAuto", tzLookup.offsetSec);
+      // An override switched on meanwhile applies on reboot; leave the clock as it is.
+      if (cfgTzOverrideEnabled) return;
+      if (tzLookup.offsetSec != activeTzOffsetSec) applyTzOffset(tzLookup.offsetSec, "auto");
+      tzSource = "auto";
+    } else {
+      tzFailures++;
+      consoleLog.printf("Timezone lookup failed (%s) -- next try in %lu min\n", tzLookup.message,
+                        mfw::tzRetryMs(tzFailures) / 60000);
+    }
+    return;
+  }
+  if (cfgTzOverrideEnabled || WiFi.status() != WL_CONNECTED) return;
+  if (tzEverTried && millis() - lastTzResolve < mfw::tzRetryMs(tzFailures)) return;
+  tzEverTried = true;
+  tzLookup.done = false;
+  tzLookup.running = true;
+  // Core 0: loop() runs on core 1. TLS needs the deep stack.
+  if (xTaskCreatePinnedToCore(tzLookupTask, "tzLookup", 12288, nullptr, 1, nullptr, 0) != pdPASS) {
+    tzLookup.ok = false;
+    snprintf(tzLookup.message, sizeof(tzLookup.message), "not enough memory for the task");
+    tzLookup.done = true;
+  }
 }

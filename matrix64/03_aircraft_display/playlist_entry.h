@@ -10,7 +10,7 @@ constexpr int PLAYLIST_ICON_PIXELS = 24 * 24;  // checked against ICON_SIZE in t
 
 struct PlaylistEntry {
   String id;  // payload "id" (icao24), else the flight text
-  String airline, flightAlt, make, modelShort, tail, iata, city, origin, dest;
+  String airline, flightAlt, make, modelShort, tail, iata, city, eta, origin, dest;
   float progress = -1;
   bool emergency = false;
   bool overhead = false;

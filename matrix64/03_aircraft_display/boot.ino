@@ -80,8 +80,8 @@ void markImageValidIfHealthy() {
 // (older two-argument esp_task_wdt_init(timeout, panic) was removed).
 //
 // Deliberately called at the *end* of setup() (see setup() below), not the
-// start: setup() itself blocks for a while -- WiFi connect, the timezone/NTP
-// HTTPS round-trips, a first-boot FATFS format -- and nothing feeds the
+// start: setup() itself blocks for a while -- WiFi connect, a
+// first-boot FATFS format -- and nothing feeds the
 // watchdog until loop() starts. Watching from the top of setup() would
 // treat that normal startup time as a hang, tripping a false reset -- and,
 // for a freshly OTA-flashed image still pending verification, a false

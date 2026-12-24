@@ -71,6 +71,16 @@ export function postWifi(ssid, password) {
   });
 }
 
+// POST /api/login: change the admin login, effective at once. The browser asks
+// for the new one on the next protected request.
+export function postLogin(fields) {
+  return request('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields).toString(),
+  });
+}
+
 // Multipart upload with progress (fetch can't report upload progress).
 // extraFields go before the file part: the firmware's multipart parser reads
 // parts in order, and /api/ota needs "version"/"size" before the file.

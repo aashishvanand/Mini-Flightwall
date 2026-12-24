@@ -14,6 +14,7 @@ void resetAllScrollPositions() {
   scrollXTail = layout.tail.regionW;
   scrollXIata = panelW;
   scrollXCity = layout.city.regionW;
+  cityPassDone = false;
 }
 
 // Decodes a push's iconData (24x24 little-endian RGB565, base64) into `dst`
@@ -92,16 +93,17 @@ bool parseEntry(JsonObjectConst o, PlaylistEntry &e) {
   }
 
   bool haveRoute = originCode.length() && destCode.length();
-  String city = (originCity.length() && destCity.length()) ? (originCity + " -> " + destCity) : "";
-  // ETA rides on the city row (it always scrolls, so this costs no layout):
-  // "Changi -> Soekarno-Hatta   lands ~1h 23m".
+  String city = (originCity.length() && destCity.length())
+                    ? String(mfw::shortAirportName(originCity.c_str()).c_str()) + " -> " +
+                          mfw::shortAirportName(destCity.c_str()).c_str()
+                    : "";
+  // ETA leads the city row (it always scrolls, so this costs no layout, and
+  // first means it's read even if the panel moves on before the end):
+  // "lands ~1h 23m   Singapore Changi -> Soekarno-Hatta".
   long etaMin = o["etaMin"].is<long>() ? constrain(o["etaMin"].as<long>(), 0L, 1440L) : -1;
-  if (etaMin >= 0) {
-    String eta = String("lands ") + mfw::formatEta(etaMin).c_str();
-    city = city.length() ? city + "   " + eta : eta;
-  }
+  e.eta = etaMin >= 0 ? String("lands ") + mfw::formatEta(etaMin).c_str() : String("");
   String airline = displayText(o["airline"], MAX_AIRLINE);
-  if (airline.length() == 0 && flightAlt.length() == 0 && city.length() == 0) {
+  if (airline.length() == 0 && flightAlt.length() == 0 && city.length() == 0 && e.eta.length() == 0) {
     flightAlt = flight; // fallback if the payload was nearly empty
   }
 
@@ -130,7 +132,7 @@ bool parseEntry(JsonObjectConst o, PlaylistEntry &e) {
   e.hDest = haveRoute ? raw("destCode", 8) : "";
   e.hType = raw("modelShort", 12);
   e.hReg = raw("tail", 12);
-  return e.airline.length() || e.flightAlt.length() || e.city.length() || e.make.length() ||
+  return e.airline.length() || e.flightAlt.length() || e.city.length() || e.eta.length() || e.make.length() ||
          e.modelShort.length() || e.tail.length() || e.iata.length();
 }
 
@@ -145,6 +147,7 @@ void showEntry(int i, bool sameAircraft) {
                                       : e.modelShort;
   String city = layout.airlineInCity ? String(mfw::joinText(e.airline.c_str(), e.city.c_str(), "   ").c_str())
                                      : e.city;
+  city = mfw::joinText(e.eta.c_str(), city.c_str(), "   ").c_str();
   if (!sameAircraft) {
     resetAllScrollPositions();
     lineAirline = e.airline;
@@ -178,6 +181,7 @@ void showEntry(int i, bool sameAircraft) {
     overheadCueStartMs = millis();
   }
   playlistIndex = i;
+  playlistTurns.shown(e.id.c_str());
 }
 
 // Rare-aircraft highlight for an entry, per the Config tab (cfgRare).
@@ -186,11 +190,13 @@ bool entryRare(const PlaylistEntry &e) {
 }
 
 // Called from loop() before each redraw: next entry once the slot is used up
-// (a rare aircraft's slot is twice as long).
+// (a rare aircraft's slot is twice as long) and the city row has been read.
 void advancePlaylistIfDue() {
   unsigned long slot = mfw::playlistSlotMs(PLAYLIST_SLOT_MS, playlistIndex >= 0 && entryRare(playlist[playlistIndex]));
-  if (!mfw::playlistShouldAdvance(millis() - playlistShownAt, slot, playlistCount, playlistHold)) return;
-  showEntry(mfw::playlistNextIndex(playlistIndex, playlistCount), false);
+  if (!mfw::playlistShouldAdvance(millis() - playlistShownAt, slot, playlistCount, playlistHold, cityPassDone)) return;
+  std::vector<std::string> ids;
+  for (int i = 0; i < playlistCount; i++) ids.push_back(playlist[i].id.c_str());
+  showEntry(playlistTurns.next(ids, playlistIndex), false);
   playlistShownAt = millis();
 }
 
@@ -224,6 +230,7 @@ void handleDisplay() {
   }
 
   lastDisplayPush = millis(); // see STALE_TIMEOUT_MS in loop()
+  pushStale = false;
   readyShownAt = 0;           // the push replaces the boot-time address
   if (staged == 0) {
     // Nothing showable (an empty list, or entries with no content): same as
@@ -250,7 +257,7 @@ void handleDisplay() {
       }
     }
   }
-  int next = mfw::playlistIndexAfterPush(ids, emergency, showingId.c_str());
+  int next = mfw::playlistIndexAfterPush(ids, emergency, showingId.c_str(), playlistTurns);
   bool sameAircraft = showingId.length() && ids[next] == showingId.c_str();
 
   for (int i = 0; i < staged; i++) playlist[i] = stagedPlaylist[i];
@@ -298,12 +305,11 @@ void handleClear() {
   // though the pipeline is working exactly as intended, and then
   // handleStatus() would misreport "none yet this boot" on a healthy board.
   lastDisplayPush = millis();
+  pushStale = false;
   readyShownAt = 0;
   clearAircraftState();
   canvas->fillScreen(0);
-  dma_display->flipDMABuffer();
-  delay(1000 / dma_display->calculated_refresh_rate);
-  dma_display->drawRGBBitmap(0, 0, canvas->getBuffer(), panelW, panelH);
+  showCanvas();
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
