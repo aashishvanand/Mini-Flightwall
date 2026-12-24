@@ -60,6 +60,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Code nodes, run on made-up feeds
+        run: node --test tests/n8n/*.test.js
       - name: Template parses and carries no instance values
         run: |
           python3 - <<'PY'
