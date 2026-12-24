@@ -11,7 +11,7 @@ export default function SystemTab({ status }) {
       <FirmwareUpdate status={status} />
       <Divider />
       <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" color="textSecondary">
           Restart the board (~10s downtime; config and icons are unaffected).
         </Typography>
         <RebootButton />

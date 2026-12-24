@@ -48,7 +48,7 @@ export default function WifiScan() {
 
   return (
     <Stack spacing={2}>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" color="textSecondary">
         Lists nearby networks, for signal and channel troubleshooting or to move the board to another network. Pick
         one (or type its name) below.
       </Typography>
@@ -59,7 +59,7 @@ export default function WifiScan() {
       {nets && (
         <Stack sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, px: 2 }}>
           {nets.length === 0 && (
-            <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+            <Typography variant="body2" color="textSecondary" sx={{ py: 1 }}>
               none found
             </Typography>
           )}
@@ -78,17 +78,17 @@ export default function WifiScan() {
                 borderColor: 'divider',
               }}
             >
-              <Stack direction="row" spacing={0.75} alignItems="center">
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                 {n.secure && <LockIcon sx={{ fontSize: 16 }} color="action" aria-label="secured" />}
                 <Typography variant="body2">{n.ssid || '(hidden)'}</Typography>
                 {n.bssid && (
-                  <Typography variant="caption" color="text.secondary">
+                  <Typography variant="caption" color="textSecondary">
                     {n.bssid}
                     {n.channel ? ` · ch ${n.channel}` : ''}
                   </Typography>
                 )}
               </Stack>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" color="textSecondary">
                 {n.rssi} dBm
               </Typography>
             </Box>
@@ -108,7 +108,7 @@ export default function WifiScan() {
             size="small"
             value={ssid}
             onChange={(e) => setSsid(e.target.value)}
-            inputProps={{ maxLength: 32 }}
+            slotProps={{ htmlInput: { maxLength: 32 } }}
             required
           />
           <TextField
@@ -117,7 +117,7 @@ export default function WifiScan() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            inputProps={{ maxLength: 64 }}
+            slotProps={{ htmlInput: { maxLength: 64 } }}
             autoComplete="off"
           />
           {joinError && <Alert severity="error">{joinError}</Alert>}

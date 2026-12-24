@@ -180,7 +180,7 @@ export default function ConfigForm({ status }) {
         label="Brightness"
         type="number"
         size="small"
-        inputProps={{ min: 1, max: 255 }}
+        slotProps={{ htmlInput: { min: 1, max: 255 } }}
         {...fieldProps('brightness', '1-255, live (also adjustable from the Dashboard tab)')}
         value={form.brightness}
         onChange={set('brightness')}
@@ -220,7 +220,7 @@ export default function ConfigForm({ status }) {
           {...fieldProps('tzOffset', status?.tzSource ? `currently ${status.tzSource}` : undefined)}
         />
         {form.tzOverrideEnabled && (
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" color="textSecondary">
             {form.tzRule
               ? 'Daylight saving is handled on the board.'
               : zoneRule === null
@@ -247,12 +247,12 @@ export default function ConfigForm({ status }) {
           control={<Checkbox checked={form.nightModeEnabled} onChange={set('nightModeEnabled')} />}
           label="Night mode enabled"
         />
-        <Stack direction="row" spacing={1} flexWrap="wrap">
+        <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
           <TextField
             label="Dim to"
             type="number"
             size="small"
-            inputProps={{ min: 1, max: 255 }}
+            slotProps={{ htmlInput: { min: 1, max: 255 } }}
             value={form.nightBrightness}
             onChange={set('nightBrightness')}
             disabled={!form.nightModeEnabled}
@@ -263,7 +263,7 @@ export default function ConfigForm({ status }) {
             label="From (hour, local)"
             type="number"
             size="small"
-            inputProps={{ min: 0, max: 23 }}
+            slotProps={{ htmlInput: { min: 0, max: 23 } }}
             value={form.nightStart}
             onChange={set('nightStart')}
             disabled={!form.nightModeEnabled}
@@ -274,7 +274,7 @@ export default function ConfigForm({ status }) {
             label="To (hour, local)"
             type="number"
             size="small"
-            inputProps={{ min: 0, max: 23 }}
+            slotProps={{ htmlInput: { min: 0, max: 23 } }}
             value={form.nightEnd}
             onChange={set('nightEnd')}
             disabled={!form.nightModeEnabled}
@@ -308,7 +308,7 @@ export default function ConfigForm({ status }) {
           control={<Checkbox checked={form.rareFirstReg} onChange={set('rareFirstReg')} disabled={!form.rareEnabled} />}
           label="Also a registration never seen before (frequent at first)"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" color="textSecondary">
           A rare aircraft gets a gold border and twice the time on the panel. An emergency squawk takes precedence.
         </Typography>
       </Stack>
@@ -367,13 +367,13 @@ export default function ConfigForm({ status }) {
           control={<Checkbox checked={form.panelClkPhase} onChange={set('panelClkPhase')} />}
           label="Invert clock phase (image shifted by a pixel)"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" color="textSecondary">
           All apply on reboot. Blank, garbled or banded output usually means the driver chip or row decoder; wrong
           colours mean the red/blue swap. The README has a table of known settings per panel.
         </Typography>
       </Stack>
 
-      <Stack direction="row" spacing={2} alignItems="center">
+      <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
         <Button type="submit" variant="contained" disabled={saving}>
           Save
         </Button>

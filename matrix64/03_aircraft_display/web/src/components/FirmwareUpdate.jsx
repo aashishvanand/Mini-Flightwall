@@ -111,18 +111,18 @@ export default function FirmwareUpdate({ status }) {
 
   return (
     <Stack spacing={2} sx={{ maxWidth: 560 }}>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" color="textSecondary">
         Upload a compiled .bin (Arduino IDE: Sketch &gt; Export Compiled Binary)
         {status?.signedOta ? ', signed with your OTA key (see README "Signed OTA")' : ''}. It flashes and reboots
         automatically. <strong>Requires the admin credentials</strong> (your browser will prompt). A new image that
         crashes or resets before running healthily for 90s is rolled back to the previous one by the bootloader.
       </Typography>
       {status?.firmwareVersion && (
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" color="textSecondary">
           Board is currently running {status.firmwareVersion}.
         </Typography>
       )}
-      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <input ref={fileInput} type="file" accept=".bin" aria-label="Firmware .bin file" disabled={busy} />
         <TextField
           label="Version (optional)"

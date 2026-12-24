@@ -18,7 +18,7 @@ export default function StatCard({ icon, label, value, unit, sub, subColor, prog
       >
         {value}
         {unit && (
-          <Typography component="span" variant="body2" color="text.secondary">
+          <Typography component="span" variant="body2" color="textSecondary">
             {unit}
           </Typography>
         )}
@@ -32,7 +32,7 @@ export default function StatCard({ icon, label, value, unit, sub, subColor, prog
         />
       )}
       {sub && (
-        <Typography variant="caption" color={subColor || 'text.secondary'} sx={{ display: 'block', mt: 0.5 }} noWrap>
+        <Typography variant="caption" sx={{ color: subColor || 'text.secondary', display: 'block', mt: 0.5 }} noWrap>
           {sub}
         </Typography>
       )}

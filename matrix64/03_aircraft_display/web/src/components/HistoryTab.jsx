@@ -64,7 +64,7 @@ function fmtTime(t) {
 function TopList({ title, rows }) {
   return (
     <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2, flex: 1, minWidth: 0 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+      <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
         {title}
       </Typography>
       {rows.length === 0 && <Typography variant="body2">-</Typography>}
@@ -73,7 +73,7 @@ function TopList({ title, rows }) {
           <Typography variant="body2" noWrap>
             {name}
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" color="textSecondary">
             {n}
           </Typography>
         </Box>
@@ -142,7 +142,7 @@ export default function HistoryTab({ status }) {
   return (
     <Stack spacing={3}>
       {error && <Alert severity="error">{error}</Alert>}
-      {!stats && !error && <Typography color="text.secondary">Loading...</Typography>}
+      {!stats && !error && <Typography color="textSecondary">Loading...</Typography>}
       {stats && (
         <>
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 2 }}>
@@ -173,7 +173,7 @@ export default function HistoryTab({ status }) {
               Recently seen
             </Typography>
             {stats.recent.length === 0 ? (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" color="textSecondary">
                 No sightings yet. Each aircraft is logged once per pass, after the clock has synced.
               </Typography>
             ) : (
