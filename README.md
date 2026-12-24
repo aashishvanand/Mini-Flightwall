@@ -578,7 +578,7 @@ accepts images signed by your private key -- the `version` field is a
 downgrade guard, not an authenticity check. To enable it:
 
 ```bash
-TOOL=~/Library/Arduino15/packages/esp32/hardware/esp32/3.3.12/tools/bin_signing.py   # pip install cryptography
+TOOL=~/Library/Arduino15/packages/esp32/hardware/esp32/4.0.0/tools/bin_signing.py   # pip install cryptography
 mkdir -p ~/.config/miniflightwall
 python3 $TOOL --generate-key rsa-2048 --out ~/.config/miniflightwall/ota_private_key.pem
 python3 $TOOL --extract-pubkey ~/.config/miniflightwall/ota_private_key.pem \
