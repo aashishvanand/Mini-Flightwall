@@ -25,6 +25,7 @@ class Sim {
     this.routes = {};   // callsign -> flightroute
     this.types = {};    // icao24 -> aircraft
     this.adsbdbDown = false;
+    this.radarKm = undefined; // Config's RADAR_RADIUS_KM; unset, as in an older Config
     this.airports = []; // rows of the airports data table
     this.icons = [{ code: '00', name: 'Generic Aircraft (Default)', icon24: 'GENERIC' }, { code: 'sq', iata: 'sq', icao: 'sia', name: 'Singapore Airlines', icon24: 'SQ' }, { code: 'tr', iata: 'tr', icao: 'tgw', icon24: 'TR' }];
   }
@@ -56,7 +57,7 @@ class Sim {
     this.now += 30_000;
     const t = Math.floor(this.now / 1000);
     const r = {};
-    r['Config (edit per location)'] = [{ json: { HOME_LAT: HOME.lat, HOME_LON: HOME.lon, RADIUS_DEG: 0.15, BEARING_MIN_DEG: 0, BEARING_MAX_DEG: 360, ROTATION_RADIUS_KM: 8 } }];
+    r['Config (edit per location)'] = [{ json: { HOME_LAT: HOME.lat, HOME_LON: HOME.lon, RADIUS_DEG: 0.15, BEARING_MIN_DEG: 0, BEARING_MAX_DEG: 360, ROTATION_RADIUS_KM: 8, RADAR_RADIUS_KM: this.radarKm } }];
     r['Fetch Nearby States'] = [{ json: opensky ? { time: t, states: planes.filter(p => p.feed !== 'fr24').map(p => stateVector(p, t)) } : { error: 'down' } }];
     const feed = { full_count: 1, version: 4 };
     planes.filter(p => p.feed !== 'opensky').forEach((p, i) => { feed[`f${i}`] = fr24Row(p, t); });
@@ -96,10 +97,10 @@ const plane = (hex, callsign, km, extra = {}) => ({ hex, callsign, lat: HOME.lat
 function stateVector(p, t) {
   const s = Array(17).fill(null);
   s[0] = p.hex; s[1] = p.callsign; s[3] = t - p.age; s[5] = p.lon; s[6] = p.lat; s[7] = p.altFt / 3.28084;
-  s[8] = false; s[9] = p.kt / 1.943844; s[11] = p.fpm / 196.850394; s[14] = p.squawk || null;
+  s[8] = false; s[9] = p.kt / 1.943844; s[10] = p.track ?? null; s[11] = p.fpm / 196.850394; s[14] = p.squawk || null;
   return s;
 }
-const fr24Row = (p, t) => [p.hex.toUpperCase(), p.lat, p.lon, 0, p.altFt, p.kt, p.squawk, 'F-X', p.type || '', p.reg || '',
+const fr24Row = (p, t) => [p.hex.toUpperCase(), p.lat, p.lon, p.track ?? 0, p.altFt, p.kt, p.squawk, 'F-X', p.type || '', p.reg || '',
   t - p.age, p.from || '', p.to || '', p.flight || '', 0, p.fpm, p.callsign, 0, p.airline || ''];
 const known = (hex, callsign, km, extra) => plane(hex, callsign, km, { from: 'SIN', to: 'KUL', type: 'A359', airline: 'SIA', ...extra });
 const ids = out => out.aircraft.map(a => a.id);
@@ -323,6 +324,67 @@ test('a flight back to its own airport gets no landing time', async () => {
   const a = (await sim.poll([known('aaa', 'SIA1', 5, { to: 'SIN' })])).aircraft[0];
   assert.equal(a.originCity, 'Singapore');
   assert.ok(!('progress' in a) && !('etaMin' in a));
+});
+
+// --- #6: radar idle screen ---
+
+test('radar: aircraft outside the search box are contacts, and never featured', async () => {
+  const sim = new Sim();
+  sim.radarKm = 40;
+  const out = await sim.poll([
+    plane('bbb', 'SIA2', 30, { feed: 'fr24', track: 270, fpm: -900 }),
+    plane('aaa', 'SIA1', 20, { feed: 'opensky', track: 91.6, fpm: 1200 }),
+    plane('ccc', 'SIA3', 45),
+  ]);
+  assert.equal(out.cleared, true);
+  assert.deepEqual(out.nearest.radar, { rangeKm: 40, total: 2, contacts: [
+    { flight: 'SIA1', distanceKm: 20, bearingDeg: 0, trackDeg: 92, altitudeFt: 3000, verticalRateFpm: 1200 },
+    { flight: 'SIA2', distanceKm: 30, bearingDeg: 0, trackDeg: 270, altitudeFt: 3000, verticalRateFpm: -900 },
+  ] });
+});
+
+test('radar: an aircraft in the search box is still the one shown', async () => {
+  const sim = new Sim();
+  sim.radarKm = 40;
+  const out = await sim.poll([known('aaa', 'SIA1', 2), known('bbb', 'SIA2', 30, { squawk: '7700' })]);
+  assert.deepEqual(ids(out), ['aaa']);
+  assert.equal(out.nearest.emergency, false);
+});
+
+test('radar: emergency code is passed on, stale positions are not, at most 24 contacts', async () => {
+  const sim = new Sim();
+  sim.radarKm = 40;
+  const planes = Array.from({ length: 30 }, (_, i) => plane(`a${i}`, `SIA${i}`, 20 + i / 10));
+  const { radar } = (await sim.poll([...planes, plane('bbb', 'OLD1', 19, { age: 91 }), plane('ccc', 'MAYDAY1', 18, { squawk: '7700' })])).nearest;
+  assert.equal(radar.total, 31);
+  assert.equal(radar.contacts.length, 24);
+  assert.equal(radar.contacts[0].squawk, '7700');
+  assert.ok(!radar.contacts.some(c => c.flight === 'OLD1'));
+});
+
+test('radar: off, or nothing in range, means the clock', async () => {
+  for (const [km, planes] of [[undefined, [plane('aaa', 'SIA1', 20)]], [0, [plane('aaa', 'SIA1', 20)]], [40, []]]) {
+    const sim = new Sim();
+    sim.radarKm = km;
+    const out = await sim.poll(planes);
+    assert.equal(out.cleared, true);
+    assert.equal(out.nearest.radar, null);
+  }
+});
+
+test('radar: both feeds are asked for the wider area, or the usual box when it is off', () => {
+  const node = name => wf.nodes.find(n => n.name === name).parameters;
+  const fill = (template, cfg) => template.replace(/^=/, '').replace(/\{\{(.*?)\}\}/g, (_, js) => new Function('$', `return ${js}`)(() => ({ first: () => ({ json: cfg }) })));
+  const areas = cfg => {
+    const u = new URL(fill(node('Fetch Nearby States').url, cfg)).searchParams;
+    const bounds = fill(node('Fetch Nearby States (FR24)').queryParameters.parameters.find(p => p.name === 'bounds').value, cfg);
+    const box = ['lamax', 'lamin', 'lomin', 'lomax'].map(k => Number(u.get(k)));
+    assert.deepEqual(bounds.split(',').map(Number), box);
+    return box.map(v => Math.round(v * 100) / 100);
+  };
+  const cfg = { HOME_LAT: 60, HOME_LON: 10, RADIUS_DEG: 0.15 };
+  assert.deepEqual(areas(cfg), [60.15, 59.85, 9.85, 10.15]);
+  assert.deepEqual(areas({ ...cfg, RADAR_RADIUS_KM: 55.5 }), [60.5, 59.5, 9, 11]);
 });
 
 test('every template connection leads to an existing node', () => {

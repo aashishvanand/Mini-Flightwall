@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -555,6 +556,42 @@ inline ClockMarker clockMarker(bool wifiUp, unsigned long sinceContactMs) {
   return sinceContactMs >= NO_DATA_AFTER_MS ? ClockMarker::NoData : ClockMarker::None;
 }
 
+// ---- Radar (idle screen) -------------------------------------------------------
+// North is up and home is in the middle; the outer ring is the range n8n sent.
+
+enum class RadarMark { Level, Climb, Descend, Emergency };
+
+struct RadarContact {
+  std::string flight;
+  float distanceKm = 0, bearingDeg = 0;
+  float trackDeg = -1;  // direction of flight; <0 = unknown
+  RadarMark mark = RadarMark::Level;
+};
+
+// Same +-200 ft/min band as the flight row's arrows.
+inline RadarMark radarMark(bool emergency, long verticalRateFpm) {
+  if (emergency) return RadarMark::Emergency;
+  return verticalRateFpm > 200 ? RadarMark::Climb : verticalRateFpm < -200 ? RadarMark::Descend : RadarMark::Level;
+}
+
+// The marks' 3x3 pixels, (0,0) in the middle: arrowhead up, arrowhead down, plus, x.
+inline bool radarMarkPixel(RadarMark m, int dx, int dy) {
+  switch (m) {
+    case RadarMark::Climb: return dy == 0 || (dy < 0) == (dx == 0);
+    case RadarMark::Descend: return dy == 0 || (dy > 0) == (dx == 0);
+    case RadarMark::Emergency: return dx * dx == dy * dy;
+    case RadarMark::Level: break;
+  }
+  return dx == 0 || dy == 0;
+}
+
+// n8n polls every 30s: two missed polls are tolerated, then the positions are
+// too old to draw.
+constexpr unsigned long RADAR_FRESH_MS = 90UL * 1000;
+inline bool radarFresh(size_t contacts, unsigned long ageMs) { return contacts > 0 && ageMs < RADAR_FRESH_MS; }
+
+struct RadarPoint { int x, y; };
+
 // ---- BOOT button ---------------------------------------------------------------
 
 // True once per press, when the button has been down for holdMs without a break.
@@ -818,6 +855,51 @@ inline Layout layoutFor(PanelSize s) {
   }
   l.city.avail = 0;  // the city row always scrolls
   return l;
+}
+
+// Radar: on a square panel the scope sits between two text rows; on a wide one
+// it fills the height, with the text in a column to its right.
+struct RadarLayout {
+  int cx = 0, cy = 0, r = 0;
+  bool allCompass = false;  // room for N, E, S and W; otherwise N only
+  bool column = false;
+  int textX = 0, timeY = 0, countY = 0, distanceY = 0;
+  TextRow nearest;          // the nearest aircraft's callsign
+};
+
+inline RadarLayout radarLayoutFor(int w, int h) {
+  RadarLayout l;
+  l.column = w > h;
+  if (l.column) {
+    l.r = h / 2 - 1;
+    l.cx = l.cy = l.r;
+    l.textX = h + 1;
+    int step = (h - 8) / 3;
+    l.countY = step;
+    l.nearest = columnRow(2 * step, l.textX, w);
+    l.distanceY = 3 * step;
+  } else {
+    l.r = (h - 2 * 8 - 4) / 2;
+    l.cx = w / 2 - 1;
+    l.cy = h / 2 - 1;
+    l.textX = 1;
+    l.nearest = fullRow(h - 8, w - 20);  // the distance goes beside it: "100KM" in the 4px font
+    l.nearest.avail = l.nearest.regionW - l.nearest.staticX;
+  }
+  l.allCompass = l.r >= 18;
+  return l;
+}
+
+// The pixel at `bearingDeg` (0 = north, clockwise), `share` (0..1) of the way out.
+inline RadarPoint radarPoint(const RadarLayout &l, float bearingDeg, float share) {
+  float a = bearingDeg * 3.14159265f / 180;
+  return {l.cx + (int)std::lround(std::sin(a) * share * l.r), l.cy - (int)std::lround(std::cos(a) * share * l.r)};
+}
+
+// End of a contact's heading tick: 4px from its middle, so 2 or 3 show past the mark.
+inline RadarPoint radarTick(RadarPoint p, float trackDeg) {
+  float a = trackDeg * 3.14159265f / 180;
+  return {p.x + (int)std::lround(std::sin(a) * 4), p.y - (int)std::lround(std::cos(a) * 4)};
 }
 
 // 24x24 -> 16x16 logo (the push only carries the 24px one): each 3x3 block of
