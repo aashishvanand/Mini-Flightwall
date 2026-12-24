@@ -55,6 +55,23 @@ jobs:
           cache-dependency-path: matrix64/03_aircraft_display/web/package-lock.json
       - run: npm ci
       - run: npm run build
+      - name: Timezone rules
+        working-directory: .
+        run: node --test tests/web/*.test.mjs
+      # ESP-IDF v5.5.1, only its FAT image generator.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: espressif/esp-idf
+          ref: fcae32885b0296b32044cb99ecbdc50d98dddb83
+          path: esp-idf
+          sparse-checkout: components/fatfs
+          persist-credentials: false
+      - name: Admin console fits into a first-flash image (as the release does)
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet construct==2.10.70
+          "$RUNNER_TEMP/venv/bin/python" tests/tools/test_add_web_console.py esp-idf
 
   n8n-template:
     runs-on: ubuntu-latest
@@ -65,6 +82,10 @@ jobs:
           node-version: "22"
       - name: Code nodes, run on made-up feeds
         run: node --test tests/n8n/*.test.js
+      - name: Data table CSVs are valid
+        run: |
+          python3 tools/import_icons_n8n.py --dry-run
+          python3 tools/import_icons_n8n.py --airports --dry-run
       - name: Template parses and carries no instance values
         run: |
           python3 - <<'PY'

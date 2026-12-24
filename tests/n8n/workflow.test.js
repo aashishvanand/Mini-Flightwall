@@ -25,7 +25,8 @@ class Sim {
     this.routes = {};   // callsign -> flightroute
     this.types = {};    // icao24 -> aircraft
     this.adsbdbDown = false;
-    this.icons = [{ code: '00', icon24: 'GENERIC' }, { code: 'sq', iata: 'sq', icao: 'sia', icon24: 'SQ' }, { code: 'tr', iata: 'tr', icao: 'tgw', icon24: 'TR' }];
+    this.airports = []; // rows of the airports data table
+    this.icons = [{ code: '00', name: 'Generic Aircraft (Default)', icon24: 'GENERIC' }, { code: 'sq', iata: 'sq', icao: 'sia', name: 'Singapore Airlines', icon24: 'SQ' }, { code: 'tr', iata: 'tr', icao: 'tgw', icon24: 'TR' }];
   }
 
   async run(name, input, results, prev) {
@@ -79,7 +80,11 @@ class Sim {
     out.cmp = cmp;
     r['Lookup Icon'] = this.icons.filter(i => i.code === '00' || (cmp.airlineIcao && i.icao === cmp.airlineIcao) || (cmp.airlineIata && i.iata === cmp.airlineIata)).map(json => ({ json }));
     // n8n doesn't run a node whose input is empty.
-    if ((await step('Build Payload (Matrix64)', 'Lookup Icon')).length === 0) return out;
+    // alwaysOutputData: an empty item when nothing matches.
+    const route = cmp.trustedRoute || {};
+    r['Lookup Airports (Matrix64)'] = this.airports.filter(a => a.code === route.from || a.code === route.to).map(json => ({ json }));
+    if (!r['Lookup Airports (Matrix64)'].length) r['Lookup Airports (Matrix64)'].push({ json: {} });
+    if ((await step('Build Payload (Matrix64)', 'Lookup Airports (Matrix64)')).length === 0) return out;
     await step('Build Playlist (Matrix64)', 'Build Payload (Matrix64)');
     out.aircraft = r['Build Playlist (Matrix64)'][0].json.aircraft;
     return out;
@@ -274,4 +279,56 @@ test('contradicted adsbdb record of another airline: blank tail, not its logo', 
   assert.equal(out.cmp.airlineIata, null);
   assert.equal(out.aircraft[0].icon, '00_logo');
   assert.equal(out.aircraft[0].originCode, 'SIN');
+});
+
+// --- #23: airline name without adsbdb ---
+
+test('airline name comes from the logo row when only the live feed knows the flight', async () => {
+  const out = await new Sim().poll([known('aaa', 'SIA1', 2)]);
+  assert.equal(out.aircraft[0].airline, 'Singapore Airlines');
+});
+
+test('no airline name from the generic row', async () => {
+  const out = await new Sim().poll([known('aaa', 'XYZ1', 2, { airline: 'XYZ' })]);
+  assert.equal(out.aircraft[0].airline, undefined);
+});
+
+// --- #23: a route only the live feed knows ---
+
+const AIRPORTS = [{ code: 'SIN', city: 'Singapore', lat: 1.36, lon: 103.99 }, { code: 'KUL', city: 'Sepang', lat: 2.74, lon: 101.72 }];
+
+test('FR24-only route: cities, progress and landing time from the airports table', async () => {
+  const sim = new Sim();
+  sim.airports = AIRPORTS;
+  const a = (await sim.poll([known('aaa', 'SIA1', 5)])).aircraft[0];
+  assert.deepEqual([a.originCity, a.destCity], ['Singapore', 'Sepang']);
+  assert.ok(a.progress >= 0 && a.progress < 0.1, `progress ${a.progress}`);
+  assert.ok(a.etaMin > 20 && a.etaMin < 60, `etaMin ${a.etaMin}`);
+  assert.ok(!Object.keys(a).some(k => k.startsWith('_')), 'internal fields are stripped');
+});
+
+test('FR24-only route: codes alone when the airports table is empty or knows one end', async () => {
+  for (const airports of [[], AIRPORTS.slice(0, 1)]) {
+    const sim = new Sim();
+    sim.airports = airports;
+    const a = (await sim.poll([known('aaa', 'SIA1', 5)])).aircraft[0];
+    assert.deepEqual([a.originCode, a.destCode, a.destCity], ['SIN', 'KUL', null]);
+    assert.ok(!('progress' in a) && !('etaMin' in a));
+  }
+});
+
+test('a flight back to its own airport gets no landing time', async () => {
+  const sim = new Sim();
+  sim.airports = AIRPORTS;
+  const a = (await sim.poll([known('aaa', 'SIA1', 5, { to: 'SIN' })])).aircraft[0];
+  assert.equal(a.originCity, 'Singapore');
+  assert.ok(!('progress' in a) && !('etaMin' in a));
+});
+
+test('every template connection leads to an existing node', () => {
+  const names = new Set(wf.nodes.map(n => n.name));
+  for (const [from, c] of Object.entries(wf.connections)) {
+    assert.ok(names.has(from), from);
+    for (const out of c.main) for (const x of out || []) assert.ok(names.has(x.node), `${from} -> ${x.node}`);
+  }
 });

@@ -23,6 +23,10 @@ function fmtUptime(sec) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
+function fmtAge(sec) {
+  return sec < 120 ? `${sec}s ago` : `${fmtUptime(sec)} ago`;
+}
+
 // dBm -> a rough 0-100 signal-strength bar. -50 or better is "full bars",
 // -90 or worse is "none", same ballpark most OS WiFi icons use.
 function rssiToPercent(rssi) {
@@ -54,16 +58,26 @@ export default function Dashboard({ status }) {
   }
 
   const lastPush =
-    status.secondsSinceLastPush < 0 ? 'none yet this boot' : `${status.secondsSinceLastPush}s ago`;
-  const stale = status.secondsSinceLastPush >= 300;
+    status.secondsSinceLastPush < 0 ? 'none yet this boot' : fmtAge(status.secondsSinceLastPush);
+  const stale = status.pushStale ?? status.secondsSinceLastPush >= 300; // pushStale: firmware 1.8.0+
 
   return (
     <Stack spacing={2}>
       {status.usingDefaultAdminCreds && (
         <Alert severity="warning">
-          Still using the default admin/changeme credentials, so config changes, firmware updates, reboots and
-          web deploys are disabled. Set ADMIN_USER/ADMIN_PASSWORD in secrets.h and reflash over USB.
+          No admin password is set, so config changes, firmware updates, reboots and web deploys are disabled. To set
+          one, hold the board's BOOT button for 10 seconds and join the hotspot the panel shows.
         </Alert>
+      )}
+
+      {status.tzSource === 'fallback' && (
+        <Alert severity="warning">
+          The timezone lookup hasn't succeeded yet, so the clock runs on the built-in default, UTC+8. It is retried
+          automatically; you can also choose a timezone on the Config tab.
+        </Alert>
+      )}
+      {status.tzSource === 'saved' && (
+        <Alert severity="info">The clock uses the last known UTC offset until the timezone lookup succeeds.</Alert>
       )}
 
       <Screen width={status?.panelWidth} height={status?.panelHeight} />

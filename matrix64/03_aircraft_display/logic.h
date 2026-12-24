@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <string>
 #include <utility>
@@ -169,19 +170,56 @@ inline bool overheadBorderOn(unsigned long elapsedMs) {
 // at a time and moves to the next every slot. Entries are identified by the
 // payload's id (icao24), falling back to the flight text.
 
+// Whose turn it is: remembers, by id, the order aircraft were last shown in.
+// Going by list position instead would favour some aircraft, because the list
+// is sorted by distance and that order changes from push to push.
+class PlaylistTurns {
+ public:
+  void shown(const std::string &id) {
+    for (size_t i = 0; i < order_.size(); i++)
+      if (order_[i] == id) { order_.erase(order_.begin() + i); break; }
+    if (order_.size() >= CAPACITY) order_.erase(order_.begin());
+    order_.push_back(id);
+  }
+
+  // The entry shown longest ago (never shown counts as longest; ties go to the
+  // nearest, which is listed first), leaving out `current`. -1 for an empty list.
+  // Entries that share an id (a push without ids or flight texts) can't be told
+  // apart, so such a list is simply shown in order.
+  int next(const std::vector<std::string> &ids, int current) const {
+    for (size_t i = 0; i < ids.size(); i++)
+      for (size_t j = i + 1; j < ids.size(); j++)
+        if (ids[i] == ids[j]) return (current + 1) % (int)ids.size();
+    int best = -1;
+    size_t bestRank = 0;
+    for (size_t i = 0; i < ids.size(); i++) {
+      if ((int)i == current && ids.size() > 1) continue;
+      size_t rank = 0;  // 0 = never shown, else 1 = longest ago
+      for (size_t j = 0; j < order_.size(); j++)
+        if (order_[j] == ids[i]) rank = j + 1;
+      if (best < 0 || rank < bestRank) { best = (int)i; bestRank = rank; }
+    }
+    return best;
+  }
+
+ private:
+  static constexpr size_t CAPACITY = 32;
+  std::vector<std::string> order_;  // shown longest ago first
+};
+
 // Which entry to show after a new list arrives: an emergency squawk first
 // (it holds the panel, see playlistHolding()); else the aircraft already on
-// screen, so the 30s re-push doesn't restart the rotation; else the first.
-// -1 for an empty list.
+// screen, so the 30s re-push doesn't restart the rotation; else whoever's
+// turn it is. -1 for an empty list.
 inline int playlistIndexAfterPush(const std::vector<std::string> &ids, const std::vector<bool> &emergency,
-                                  const std::string &showingId) {
+                                  const std::string &showingId, const PlaylistTurns &turns) {
   if (ids.empty()) return -1;
   for (size_t i = 0; i < emergency.size() && i < ids.size(); i++)
     if (emergency[i]) return (int)i;
   if (!showingId.empty())
     for (size_t i = 0; i < ids.size(); i++)
       if (ids[i] == showingId) return (int)i;
-  return 0;
+  return turns.next(ids, -1);
 }
 
 // An emergency entry pins the panel to itself: no rotation while one is listed.
@@ -191,14 +229,33 @@ inline bool playlistHolding(const std::vector<bool> &emergency) {
   return false;
 }
 
-// Time to move on: more than one entry, not holding, and the slot is used up.
-inline bool playlistShouldAdvance(unsigned long shownMs, unsigned long slotMs, size_t count, bool holding) {
-  return count > 1 && !holding && shownMs >= slotMs;
+// Time to move on: more than one entry, not holding, the slot is used up, and
+// the city row has scrolled through once -- or it's taking so long that the
+// others have waited PLAYLIST_MAX_EXTRA_MS on top.
+constexpr unsigned long PLAYLIST_MAX_EXTRA_MS = 10000;
+inline bool playlistShouldAdvance(unsigned long shownMs, unsigned long slotMs, size_t count, bool holding,
+                                  bool cityPassDone) {
+  if (count <= 1 || holding || shownMs < slotMs) return false;
+  return cityPassDone || shownMs >= slotMs + PLAYLIST_MAX_EXTRA_MS;
 }
 
-inline int playlistNextIndex(int current, size_t count) {
-  if (count == 0) return -1;
-  return (current + 1) % (int)count;
+// An airport name for the city row, minus the words every airport has:
+// "Kuala Lumpur International Airport" -> "Kuala Lumpur". Whole words only; a
+// name made of nothing else is kept as it is.
+inline std::string shortAirportName(const std::string &name) {
+  std::string out;
+  size_t i = 0;
+  while (i < name.size()) {
+    size_t end = name.find(' ', i);
+    if (end == std::string::npos) end = name.size();
+    std::string word = name.substr(i, end - i);
+    if (!word.empty() && word != "International" && word != "Intl" && word != "Intl." && word != "Airport") {
+      if (!out.empty()) out += ' ';
+      out += word;
+    }
+    i = end + 1;
+  }
+  return out.empty() ? name : out;
 }
 
 // ---- Flight history -----------------------------------------------------------
@@ -423,6 +480,99 @@ inline bool isNightHour(int hour, int start, int end) {
   return hour >= start || hour < end;
 }
 
+// ---- Time zone ---------------------------------------------------------------
+
+// Offset from UTC in seconds, from the same instant broken down both ways
+// (newlib's struct tm has no tm_gmtoff).
+inline long utcOffsetSec(const struct tm &local, const struct tm &utc) {
+  int day = local.tm_year != utc.tm_year ? (local.tm_year > utc.tm_year ? 1 : -1) : local.tm_yday - utc.tm_yday;
+  return day * 86400L + (local.tm_hour - utc.tm_hour) * 3600L + (local.tm_min - utc.tm_min) * 60L +
+         (local.tm_sec - utc.tm_sec);
+}
+
+// A POSIX TZ rule with daylight saving, as the Config tab sends it:
+// "STD0DST-1,M3.5.0/1,M10.5.0/2". Only that shape: names of 3+ letters, and
+// both changes as Mm.w.d.
+inline bool isPosixTzRule(const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n < 10 || n > 63) return false;
+  const char *p = s;
+  auto name = [&] { int c = 0; while (isalpha((unsigned char)*p)) { p++; c++; } return c >= 3; };
+  auto num = [&](long lo, long hi) {
+    if (!isdigit((unsigned char)*p)) return false;
+    char *end;
+    long v = strtol(p, &end, 10);
+    p = end;
+    return v >= lo && v <= hi;
+  };
+  auto clock = [&](long maxHour) {  // h[:mm]
+    if (!num(0, maxHour)) return false;
+    if (*p != ':') return true;
+    p++;
+    return num(0, 59);
+  };
+  auto offset = [&] { if (*p == '+' || *p == '-') p++; return clock(14); };
+  auto change = [&] {
+    if (*p++ != ',') return false;
+    if (*p++ != 'M') return false;
+    if (!num(1, 12) || *p++ != '.') return false;
+    if (!num(1, 5) || *p++ != '.') return false;
+    if (!num(0, 6)) return false;
+    if (*p != '/') return true;
+    p++;
+    return clock(24);
+  };
+  return name() && offset() && name() && offset() && change() && change() && *p == '\0';
+}
+
+// An IANA zone name ("America/Argentina/Buenos_Aires"), kept only so the
+// Config tab can show what was picked. Empty = none.
+inline bool isPlausibleZoneName(const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n > 48) return false;
+  for (size_t i = 0; i < n; i++)
+    if (!(isalnum((unsigned char)s[i]) || strchr("/_+-", s[i]))) return false;
+  return true;
+}
+
+// Wait before the next automatic lookup: a day after a success; after a
+// failure 5 minutes, doubling up to an hour.
+inline unsigned long tzRetryMs(unsigned failures) {
+  if (failures == 0) return 24UL * 60 * 60 * 1000;
+  unsigned long ms = 5UL * 60 * 1000;
+  for (unsigned i = 1; i < failures && ms < 3600000UL; i++) ms *= 2;
+  return ms > 3600000UL ? 3600000UL : ms;
+}
+
+// ---- Clock marker ------------------------------------------------------------
+
+// What the idle clock's corner shows: nothing while the workflow is in touch,
+// so an empty sky can be told apart from no data and from no WiFi.
+enum class ClockMarker { None, NoData, NoWifi };
+constexpr unsigned long NO_DATA_AFTER_MS = 5UL * 60 * 1000;
+inline ClockMarker clockMarker(bool wifiUp, unsigned long sinceContactMs) {
+  if (!wifiUp) return ClockMarker::NoWifi;
+  return sinceContactMs >= NO_DATA_AFTER_MS ? ClockMarker::NoData : ClockMarker::None;
+}
+
+// ---- BOOT button ---------------------------------------------------------------
+
+// True once per press, when the button has been down for holdMs without a break.
+class HoldDetector {
+ public:
+  explicit HoldDetector(unsigned long holdMs) : holdMs_(holdMs) {}
+  bool update(bool down, unsigned long now) {
+    if (!down) { down_ = fired_ = false; return false; }
+    if (!down_) { down_ = true; since_ = now; }
+    if (fired_ || now - since_ < holdMs_) return false;
+    return fired_ = true;
+  }
+
+ private:
+  unsigned long holdMs_, since_ = 0;
+  bool down_ = false, fired_ = false;
+};
+
 // ---- Layout math ----------------------------------------------------------
 // The render tab's geometry, without the canvas: Adafruit GFX's built-in
 // font at size 1 is 6px per glyph (5 inked columns + 1 spacing), 8px tall.
@@ -440,6 +590,10 @@ inline int nextScrollX(int x, size_t chars, int restartX) {
   x--;
   return x < -textWidthPx(chars) ? restartX : x;
 }
+
+// Ticks for one full pass: in from the right edge of a regionW-wide row until
+// the last glyph has left it.
+inline int scrollPassTicks(size_t chars, int regionW) { return regionW + textWidthPx(chars) + 1; }
 
 // Route row: origin flush left (1px margin), destination flush right, and a
 // track between them with a 5px marker at `progress` (0..1; negative =
@@ -787,6 +941,8 @@ struct ConfigState {
   int brightness = 60;
   bool tzOverride = false;
   long tzOffsetSec = 0;
+  std::string tzRule;  // POSIX rule of the chosen zone, if it has daylight saving; else the offset is used
+  std::string tzZone;  // the zone's name, for the Config tab only
   bool nightMode = false;
   int nightBrightness = 10;
   int nightStart = 23;
@@ -854,6 +1010,22 @@ inline ConfigResult applyConfigUpdate(const ArgLookup &arg, const ConfigState &c
       err("tzOffset", "required when the override is enabled");
     }
   }
+  // A console from before 1.8.0 sends an offset and no rule: a changed offset
+  // then replaces the stored zone.
+  bool offsetChanged = next.tzOffsetSec != current.tzOffsetSec;
+  if (arg("tzRule", &v)) {
+    if (!v.empty() && !isPosixTzRule(v.c_str())) err("tzRule", "POSIX rule like STD0DST-1,M3.5.0/1,M10.5.0/2");
+    else next.tzRule = v;
+  } else if (offsetChanged) {
+    next.tzRule = "";
+  }
+  if (arg("tzZone", &v)) {
+    if (!isPlausibleZoneName(v.c_str())) err("tzZone", "a zone name like Europe/London");
+    else next.tzZone = v;
+  } else if (offsetChanged) {
+    next.tzZone = "";
+  }
+  if (tzOverride && next.tzRule != current.tzRule) r.rebootRequired = true;
   if (tzOverride != current.tzOverride) r.rebootRequired = true;
   next.tzOverride = tzOverride;
 

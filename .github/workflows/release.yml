@@ -73,6 +73,20 @@ jobs:
         working-directory: matrix64/03_aircraft_display/web
         run: npm ci && npm run build
 
+      # ESP-IDF v5.5.1, only its FAT image generator.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: espressif/esp-idf
+          ref: fcae32885b0296b32044cb99ecbdc50d98dddb83
+          path: esp-idf
+          sparse-checkout: components/fatfs
+          persist-credentials: false
+      - name: Put the admin console into the first-flash images
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet construct==2.10.70
+          "$RUNNER_TEMP/venv/bin/python" tools/add_web_console.py --idf esp-idf build/*/03_aircraft_display.ino.merged.bin
+
       - name: Collect release files
         run: |
           v="${{ steps.ver.outputs.version }}"
@@ -96,8 +110,8 @@ jobs:
           | File | Use |
           |---|---|
           | \`miniflightwall-$v-ota.bin\` | Update a running board, any panel size: admin console, System tab, Firmware update |
-          | \`miniflightwall-$v-full-<size>.bin\` | First flash over USB, pick your panel (64x64, 64x32, 80x40, 96x48): \`esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-$v-full-64x64.bin\` |
-          | \`miniflightwall-$v-web-console.zip\` | Admin console, for \`tools/deploy_web.py --skip-build\` (unzip into \`web/dist\`) |
+          | \`miniflightwall-$v-full-<size>.bin\` | First flash over USB, admin console included; erases everything on the board. Pick your panel (64x64, 64x32, 80x40, 96x48): \`esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-$v-full-64x64.bin\` |
+          | \`miniflightwall-$v-web-console.zip\` | Admin console alone, to update it on a running board: \`tools/deploy_web.py --skip-build\` (unzip into \`web/dist\`) |
 
           Built without \`secrets.h\`: a board with no WiFi saved starts a setup hotspot (name and password on the panel).
           Boards built with signed OTA (\`ota_public_key.h\`) refuse these unsigned images.

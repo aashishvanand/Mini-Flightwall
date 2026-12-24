@@ -255,19 +255,130 @@ static void overheadCue() {
 static void playlistLogic() {
   std::vector<std::string> ids = {"a", "b", "c"};
   std::vector<bool> none = {false, false, false};
-  CHECK(playlistIndexAfterPush({}, {}, "a") == -1);
-  CHECK(playlistIndexAfterPush(ids, none, "") == 0);
-  CHECK(playlistIndexAfterPush(ids, none, "b") == 1);   // keeps what's on screen
-  CHECK(playlistIndexAfterPush(ids, none, "zz") == 0);  // it left: start over
+  PlaylistTurns fresh;
+  CHECK(playlistIndexAfterPush({}, {}, "a", fresh) == -1);
+  CHECK(playlistIndexAfterPush(ids, none, "", fresh) == 0);
+  CHECK(playlistIndexAfterPush(ids, none, "b", fresh) == 1);  // keeps what's on screen
   std::vector<bool> emerg = {false, false, true};
-  CHECK(playlistIndexAfterPush(ids, emerg, "b") == 2);  // emergency wins
+  CHECK(playlistIndexAfterPush(ids, emerg, "b", fresh) == 2);  // emergency wins
   CHECK(playlistHolding(emerg) && !playlistHolding(none));
 
-  CHECK(!playlistShouldAdvance(9999, 10000, 3, false));
-  CHECK(playlistShouldAdvance(10000, 10000, 3, false));
-  CHECK(!playlistShouldAdvance(60000, 10000, 1, false));  // a single entry never rotates
-  CHECK(!playlistShouldAdvance(60000, 10000, 3, true));   // held by an emergency
-  CHECK(playlistNextIndex(0, 3) == 1 && playlistNextIndex(2, 3) == 0 && playlistNextIndex(0, 0) == -1);
+  // The one on screen left: on to whoever waited longest, not back to the nearest.
+  PlaylistTurns turns;
+  turns.shown("a");
+  turns.shown("zz");
+  CHECK(playlistIndexAfterPush(ids, none, "zz", turns) == 1);
+  CHECK(turns.next({}, -1) == -1);
+  CHECK(turns.next({"a"}, 0) == 0);
+  // Entries without distinct ids: in list order, so none is left out.
+  CHECK(turns.next({"", "", ""}, -1) == 0);
+  CHECK(turns.next({"", "", ""}, 0) == 1);
+  CHECK(turns.next({"", "", ""}, 1) == 2);
+  CHECK(turns.next({"", "", ""}, 2) == 0);
+  CHECK(turns.next({"a", "b", "a"}, 1) == 2);
+
+  // Four aircraft in a new order before every turn: equal shares all the same.
+  PlaylistTurns t;
+  std::map<std::string, int> count;
+  std::vector<std::string> list = {"a", "b", "c", "d"};
+  std::string showing;
+  for (int i = 0; i < 40; i++) {
+    std::swap(list[i % 4], list[(i * 3 + 1) % 4]);
+    int cur = -1;
+    for (int k = 0; k < 4; k++) if (list[k] == showing) cur = k;
+    showing = list[t.next(list, cur)];
+    t.shown(showing);
+    count[showing]++;
+  }
+  for (auto &c : count) CHECK(c.second == 10);
+  CHECK(count.size() == 4);
+
+  CHECK(!playlistShouldAdvance(9999, 10000, 3, false, true));
+  CHECK(playlistShouldAdvance(10000, 10000, 3, false, true));
+  CHECK(!playlistShouldAdvance(10000, 10000, 3, false, false));  // the city row isn't through yet
+  CHECK(playlistShouldAdvance(20000, 10000, 3, false, false));   // but the others don't wait forever
+  CHECK(!playlistShouldAdvance(60000, 10000, 1, false, true));   // a single entry never rotates
+  CHECK(!playlistShouldAdvance(60000, 10000, 3, true, true));    // held by an emergency
+}
+
+static void cityRow() {
+  CHECK(shortAirportName("Kuala Lumpur International Airport") == "Kuala Lumpur");
+  CHECK(shortAirportName("Singapore Changi Airport") == "Singapore Changi");
+  CHECK(shortAirportName("Airportville") == "Airportville");
+  CHECK(shortAirportName("International Airport") == "International Airport");
+  CHECK(shortAirportName("") == "");
+
+  // At 40 px/s, a full pass has to fit the longest turn (slot + extra), and the
+  // landing time, which comes first, has to be on screen early.
+  const long maxMs = 10000 + (long)PLAYLIST_MAX_EXTRA_MS;
+  const char *routes[][2] = {{"Singapore Changi Airport", "Soekarno-Hatta International Airport"},
+                             {"Singapore Changi Airport", "Kuala Lumpur International Airport"},
+                             {"Suvarnabhumi Airport", "Singapore Changi Airport"},
+                             {"Chhatrapati Shivaji Maharaj International Airport", "Netaji Subhash Chandra Bose International Airport"}};
+  for (PanelSize size : {PanelSize::P64x64, PanelSize::P64x32, PanelSize::P80x40, PanelSize::P96x48}) {
+    Layout l = layoutFor(size);
+    for (auto &r : routes) {
+      std::string eta = "lands " + formatEta(165);
+      std::string row = shortAirportName(r[0]) + " -> " + shortAirportName(r[1]);
+      if (l.airlineInCity) row = joinText("Singapore Airlines", row, "   ");
+      row = joinText(eta, row, "   ");
+      CHECK(scrollPassTicks(row.size(), l.city.regionW) * 25 <= maxMs);
+      CHECK(eta.size() * GLYPH_W * 25 <= 3000);
+    }
+  }
+}
+
+static void timezones() {
+  struct tm local = {}, utc = {};
+  time_t t = 1767225600;  // 2026-01-01 00:00 UTC
+  gmtime_r(&t, &utc);
+  time_t l = t + 28800;
+  gmtime_r(&l, &local);
+  CHECK(utcOffsetSec(local, utc) == 28800);
+  l = t - 12600;  // the day before, in the year before
+  gmtime_r(&l, &local);
+  CHECK(utcOffsetSec(local, utc) == -12600);
+
+  for (const char *ok : {"STD0DST-1,M3.5.0/1,M10.5.0/2", "STD5DST4,M3.2.0/2,M11.1.0/2", "STD-10:30DST-11,M10.1.0/2,M4.1.0/2",
+                         "STD-2DST-3,M3.5.5/0,M10.5.0/24"})
+    CHECK(isPosixTzRule(ok));
+  for (const char *bad : {"", "UTC0", "STD0DST-1", "STD0DST-1,M3.5.0", "S0DST-1,M3.5.0/1,M10.5.0/2", "STD0DST-1,M13.5.0/1,M10.5.0/2",
+                          "STD0DST-1,M3.6.0/1,M10.5.0/2", "STD0DST-1,M3.5.0/1,M10.5.0/2;x", "Europe/London", "STD0DST-1,M3.5"})
+    CHECK(!isPosixTzRule(bad));
+  CHECK(!isPosixTzRule(nullptr));
+  CHECK(isPlausibleZoneName("America/Argentina/Buenos_Aires") && isPlausibleZoneName(""));
+  CHECK(!isPlausibleZoneName("a b") && !isPlausibleZoneName("<x>"));
+
+  CHECK(tzRetryMs(0) == 86400000UL);
+  CHECK(tzRetryMs(1) == 300000UL && tzRetryMs(2) == 600000UL);
+  CHECK(tzRetryMs(5) == 3600000UL && tzRetryMs(500) == 3600000UL);
+
+  const std::string rule = "STD0DST-1,M3.5.0/1,M10.5.0/2";
+  ConfigState cur = baseline();
+  ConfigResult r = update({{"tzOverrideEnabled", "1"}, {"tzOffset", "+0:00"}, {"tzRule", rule}, {"tzZone", "Europe/London"}}, cur);
+  CHECK(r.errors.empty() && r.updated.tzRule == rule && r.updated.tzZone == "Europe/London" && r.rebootRequired);
+  cur = r.updated;
+  CHECK(update({{"brightness", "50"}}, cur).updated.tzRule == rule);              // unrelated change
+  r = update({{"tzOffset", "+8:00"}}, cur);                                       // an older console
+  CHECK(r.errors.empty() && r.updated.tzRule.empty() && r.updated.tzZone.empty());
+  r = update({{"tzRule", "nonsense"}}, cur);
+  CHECK(r.errors.size() == 1 && r.errors[0].first == "tzRule" && r.updated.tzRule == rule);
+}
+
+static void markerAndButton() {
+  CHECK(clockMarker(true, 1000) == ClockMarker::None);
+  CHECK(clockMarker(true, 300000) == ClockMarker::NoData);
+  CHECK(clockMarker(false, 1000) == ClockMarker::NoWifi);
+
+  HoldDetector b(10000);
+  CHECK(!b.update(true, 500));
+  CHECK(!b.update(true, 10499));
+  CHECK(b.update(true, 10500));
+  CHECK(!b.update(true, 30000));   // once per press
+  CHECK(!b.update(false, 30001));
+  CHECK(!b.update(true, 31000));
+  CHECK(!b.update(false, 40000));  // let go early
+  CHECK(!b.update(true, 41001));
 }
 
 static void history() {
@@ -500,6 +611,9 @@ int main() {
   eta();
   overheadCue();
   playlistLogic();
+  cityRow();
+  timezones();
+  markerAndButton();
   history();
   rare();
   panels();

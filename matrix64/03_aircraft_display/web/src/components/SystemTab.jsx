@@ -2,6 +2,7 @@ import Divider from '@mui/material/Divider';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import FirmwareUpdate from './FirmwareUpdate.jsx';
+import LoginForm from './LoginForm.jsx';
 import RebootButton from './RebootButton.jsx';
 
 export default function SystemTab({ status }) {
@@ -15,6 +16,8 @@ export default function SystemTab({ status }) {
         </Typography>
         <RebootButton />
       </Stack>
+      <Divider />
+      <LoginForm />
     </Stack>
   );
 }

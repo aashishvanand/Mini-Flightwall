@@ -64,6 +64,7 @@ void handleStatus() {
   doc["firmwareVersion"] = FIRMWARE_VERSION;
   doc["uptimeSec"] = millis() / 1000;
   doc["secondsSinceLastPush"] = lastDisplayPush == 0 ? -1 : (long)((millis() - lastDisplayPush) / 1000);
+  doc["pushStale"] = pushStale;  // over 5 minutes ago: the panel is back on the clock
   doc["freeHeapKB"] = ESP.getFreeHeap() / 1024;
   doc["freePsramKB"] = ESP.getFreePsram() / 1024;
   doc["wifiSsid"] = WiFi.SSID();
@@ -74,8 +75,10 @@ void handleStatus() {
   doc["brightness"] = cfgBrightness;
   doc["hostname"] = cfgHostname;
   doc["timezone"] = cfgTzOverrideEnabled ? "manual override" : "auto (IP-geolocation, refreshed daily)";
-  doc["tzSource"] = tzSource;               // manual / auto / fallback
-  doc["activeTzOffsetSec"] = activeTzOffsetSec;
+  doc["tzSource"] = tzSource;               // manual / auto / saved / fallback
+  doc["activeTzOffsetSec"] = currentTzOffsetSec();
+  doc["tzRule"] = cfgTzRule;
+  doc["tzZone"] = cfgTzZone;
   doc["mdns"] = cfgHostname + ".local";
   doc["fatMounted"] = fatMounted;
   doc["signedOta"] = (bool)OTA_SIGNED;
@@ -86,7 +89,7 @@ void handleStatus() {
   doc["tzOverrideEnabled"] = cfgTzOverrideEnabled;
   // The offset actually in use, so the Config form pre-fills with it (up to
   // 1.3.x this was the compiled-in fallback whenever auto mode was on).
-  doc["tzOffsetSec"] = cfgTzOverrideEnabled ? cfgTzOverrideOffsetSec : activeTzOffsetSec;
+  doc["tzOffsetSec"] = cfgTzOverrideEnabled ? cfgTzOverrideOffsetSec : currentTzOffsetSec();
   doc["nightModeEnabled"] = cfgNightModeEnabled;
   doc["nightBrightness"] = cfgNightBrightness;
   doc["nightStartHour"] = cfgNightStartHour;

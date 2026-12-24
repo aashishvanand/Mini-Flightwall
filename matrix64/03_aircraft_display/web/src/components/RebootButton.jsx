@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -7,10 +8,20 @@ import { postEmpty } from '../api.js';
 
 export default function RebootButton() {
   const [open, setOpen] = useState(false);
+  const [result, setResult] = useState(null); // { severity, text }
 
   const reboot = () => {
     setOpen(false);
-    postEmpty('/api/reboot');
+    setResult(null);
+    postEmpty('/api/reboot')
+      .then(() => setResult({ severity: 'success', text: 'Rebooting...' }))
+      .catch((e) =>
+        setResult(
+          e.network
+            ? { severity: 'warning', text: `No answer (${e.message}). The board may be rebooting already.` }
+            : { severity: 'error', text: `Not rebooted: ${e.message}` },
+        ),
+      );
   };
 
   return (
@@ -27,6 +38,7 @@ export default function RebootButton() {
           </Button>
         </DialogActions>
       </Dialog>
+      {result && <Alert severity={result.severity}>{result.text}</Alert>}
     </>
   );
 }
