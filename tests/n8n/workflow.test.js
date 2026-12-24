@@ -25,7 +25,7 @@ class Sim {
     this.routes = {};   // callsign -> flightroute
     this.types = {};    // icao24 -> aircraft
     this.adsbdbDown = false;
-    this.icons = [{ code: '00', icon24: 'GENERIC' }, { code: 'sq', iata: 'sq', icao: 'sia', icon24: 'SQ' }, { code: 'tr', iata: 'tr', icao: 'tgw', icon24: 'TR' }];
+    this.icons = [{ code: '00', name: 'Generic Aircraft (Default)', icon24: 'GENERIC' }, { code: 'sq', iata: 'sq', icao: 'sia', name: 'Singapore Airlines', icon24: 'SQ' }, { code: 'tr', iata: 'tr', icao: 'tgw', icon24: 'TR' }];
   }
 
   async run(name, input, results, prev) {
@@ -274,4 +274,16 @@ test('contradicted adsbdb record of another airline: blank tail, not its logo', 
   assert.equal(out.cmp.airlineIata, null);
   assert.equal(out.aircraft[0].icon, '00_logo');
   assert.equal(out.aircraft[0].originCode, 'SIN');
+});
+
+// --- #23: airline name without adsbdb ---
+
+test('airline name comes from the logo row when only the live feed knows the flight', async () => {
+  const out = await new Sim().poll([known('aaa', 'SIA1', 2)]);
+  assert.equal(out.aircraft[0].airline, 'Singapore Airlines');
+});
+
+test('no airline name from the generic row', async () => {
+  const out = await new Sim().poll([known('aaa', 'XYZ1', 2, { airline: 'XYZ' })]);
+  assert.equal(out.aircraft[0].airline, undefined);
 });
