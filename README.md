@@ -29,7 +29,7 @@ If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel fa
 | Product | Qty | Unit Price (INR) | Total (INR) | Total (SGD, approx.) |
 |---|---|---|---|---|
 | [Waveshare RGB Full-Color LED Matrix Panel](https://www.waveshare.com/rgb-matrix-p2-64x64.htm), 2mm pitch, 64×64 pixels, adjustable brightness | 1 | ₹2,809 | ₹2,809 | ~S$37.70 |
-| [Waveshare ESP32-S3 RGB Matrix Driver Board](https://www.waveshare.com/esp32-s3-matrix.htm), dual mic array, Wi-Fi + BLE 5, AI voice interaction support | 1 | ₹2,669 | ₹2,669 | ~S$35.85 |
+| [Waveshare ESP32-S3 RGB Matrix Driver Board](https://www.waveshare.com/esp32-s3-rgb-matrix.htm) (part number **ESP32-S3-RGB-Matrix**; not the similarly named ESP32-S3-Matrix, a small board with its own 8×8 LEDs), dual mic array, Wi-Fi + BLE 5, AI voice interaction support | 1 | ₹2,669 | ₹2,669 | ~S$35.85 |
 | **Total** | | | **₹5,478** | **~S$73.55** |
 
 *SGD figures are a rough conversion at ~74.5 INR/SGD (August 2026) for reference only — check a live rate before budgeting.*
@@ -159,7 +159,7 @@ A board that can't join its saved network (wrong password, new router, moved hou
 1. **Panel bring-up test** (not included here): run Waveshare's own stock examples (`01_SimpleTestShapes` / `07_Pixel_Mapping_Test`) with `PANEL_RES_Y` changed to 64, to confirm the panel lights up correctly before writing any custom code. An earlier bring-up sketch of our own (`matrix64/02_http_display` -- WiFi + a bare HTTP endpoint, validating networking and the double-buffer/flip drawing pattern) has since been removed now that the production firmware is working end-to-end; those config decisions (panel driver, GPIO wiring, buffer-flip timing) are documented inline in `03_aircraft_display.ino` instead.
 2. **Aircraft Overhead Display** — `matrix64/03_aircraft_display`: the production firmware — renders the aircraft layout from each n8n push (airline logo included inline), and falls back to an NTP clock when idle. Also serves `/debug/screenshot.bmp` so you can see exactly what's on the panel from a browser, no camera needed.
 
-   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing), `setup.ino` (stored credentials, setup hotspot and page). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. New globals go in the main tab.
+   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing), `setup.ino` (stored credentials, setup hotspot and page). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. The workflow's Code nodes have tests too: `node --test tests/n8n/*.test.js`. New globals go in the main tab.
 
 Optionally, to build your WiFi and admin login in instead of using the setup hotspot:
 
@@ -283,6 +283,9 @@ Nearest Aircraft, Lookup Route, Lookup Icon, Clear Matrix -> Track Health -> Hea
   and squawk refreshed from the current poll. A newly arrived aircraft joins
   on its first rotation turn; one that leaves the pool (or whose entry is
   over 10 minutes old) is dropped. The list is capped at 6, nearest first.
+  An aircraft with no known route or type (often private) is left out while
+  others are listed, and shown with just its callsign, altitude and speed
+  when it's the only one, or when it sends an emergency code.
 - **Caching**: adsbdb routes are cached per callsign in workflow static
   data for 1h (30 min when adsbdb has no record) and aircraft records per
   `icao24` for 6h (1h for unknown hexes), so an aircraft that stays in range
@@ -355,9 +358,10 @@ beside the logo; omitted when neither source has it (typically private/GA).
 `progress` (0–1, share of the trip flown) is distance-from-origin over
 origin + remaining distance, and is only sent when adsbdb supplied both
 airports' coordinates. `etaMin` (minutes to the destination) is the
-remaining great-circle distance over the current ground speed: same
-condition as `progress`, and only at 60 kt or more. A rough figure: no
-approach pattern, and winds change. `overhead` is `true` when the aircraft is
+remaining great-circle distance over the ground speed, plus up to 10 minutes
+for the approach: same condition as `progress`, and only at 60 kt or more.
+During climb-out, or low with over 200 km to go, a typical cruise speed
+stands in for the actual one. A rough figure: winds change. `overhead` is `true` when the aircraft is
 within 3 km of home (ground distance) and omitted otherwise.
 Firmware older than 1.5.0 ignores `etaMin` and `overhead`. `iconData` is described under "Icons" above; `icon`
 (the logo code) is ignored by firmware 1.3.0+ and kept for older builds.

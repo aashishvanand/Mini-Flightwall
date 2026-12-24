@@ -285,7 +285,7 @@ void handleSetupSave() {
 
   prefs.putString("wifiSsid", ssid);
   prefs.putString("wifiPass", password);
-  if (panel != cfgPanel) prefs.putString("panel", mfw::panelSpec(panel).name);
+  if (server.hasArg("panel")) prefs.putString("panel", mfw::panelSpec(panel).name);
   if (newPass.length()) {
     prefs.putString("adminUser", user);
     prefs.putString("adminPass", newPass);

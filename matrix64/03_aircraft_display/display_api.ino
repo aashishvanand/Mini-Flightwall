@@ -224,6 +224,7 @@ void handleDisplay() {
   }
 
   lastDisplayPush = millis(); // see STALE_TIMEOUT_MS in loop()
+  readyShownAt = 0;           // the push replaces the boot-time address
   if (staged == 0) {
     // Nothing showable (an empty list, or entries with no content): same as
     // a clear, so the panel doesn't keep an aircraft that has left.
@@ -297,6 +298,7 @@ void handleClear() {
   // though the pipeline is working exactly as intended, and then
   // handleStatus() would misreport "none yet this boot" on a healthy board.
   lastDisplayPush = millis();
+  readyShownAt = 0;
   clearAircraftState();
   canvas->fillScreen(0);
   dma_display->flipDMABuffer();

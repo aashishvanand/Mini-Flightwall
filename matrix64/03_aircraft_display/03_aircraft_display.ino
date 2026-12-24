@@ -347,6 +347,10 @@ void loadConfig() {
   cfgRare.types = prefs.getString("rareTypes", DEFAULT_RARE_TYPES).c_str();
   cfgRare.firstType = prefs.getBool("rareNewType", true);
   cfgRare.firstReg = prefs.getBool("rareNewReg", false);
+  // The default differs per release image (full-64x32.bin etc.), but there is
+  // one OTA image for all of them: pin this image's default on the first boot,
+  // or the first update would reset the size to 64x64.
+  if (!prefs.isKey("panel")) prefs.putString("panel", DEFAULT_PANEL);
   if (!mfw::parsePanelSize(prefs.getString("panel", DEFAULT_PANEL).c_str(), &cfgPanel) &&
       !mfw::parsePanelSize(DEFAULT_PANEL, &cfgPanel))
     cfgPanel = mfw::PanelSize::P64x64;
@@ -415,9 +419,16 @@ unsigned long lastScroll = 0;
 // so a dead n8n workflow, a downed host, or a network blip doesn't leave
 // the panel silently showing an aircraft that's long gone with no
 // indication anything's wrong. 0 means "no push received yet this boot" --
-// deliberately not stale-checked (there's nothing to time out from), the
-// idle clock screen just shows normally until the first real push.
+// deliberately not stale-checked (there's nothing to time out from): the
+// board shows its address for READY_SHOW_MS, then the idle clock until the
+// first real push.
 unsigned long lastDisplayPush = 0;
+// "READY <address>" is on the city row since this millis(); 0 = not showing.
+// It counts as content, so loop() takes it down after READY_SHOW_MS to let the
+// clock through when no push arrives.
+unsigned long readyShownAt = 0;
+#define READY_PREFIX "READY "
+#define READY_SHOW_MS (60UL * 1000)
 #define STALE_TIMEOUT_MS (5UL * 60 * 1000) // 5 minutes -- comfortably longer
                                             // than the workflow's 30s poll
                                             // interval, short enough that a
@@ -536,6 +547,7 @@ void setup() {
   setupMDNS();
   setupNTP();
   setupMatrix();
+  if (lineCity.length()) readyShownAt = millis(); // the panel is on from here
   setupServer();
   setupWatchdog();          // deliberately last -- see that function's comment
                              // for why (everything above here can legitimately
@@ -591,12 +603,17 @@ void loop() {
   // host down, a network blip -- the panel would otherwise keep showing
   // whatever aircraft was last pushed forever, with no indication the data
   // is old. lastDisplayPush == 0 means no push has landed yet this boot --
-  // nothing to time out from, so that case is skipped (the idle clock just
-  // shows normally, same as it always has).
+  // nothing to time out from, so that case is skipped (the address shown at
+  // boot has its own timer, below).
   if (lastDisplayPush != 0 && (unsigned long)(millis() - lastDisplayPush) >= STALE_TIMEOUT_MS) {
     consoleLog.println("No display push in STALE_TIMEOUT_MS -- falling back to clock");
     clearAircraftState();
     lastDisplayPush = 0; // don't re-trigger every loop() until the next real push
+  }
+
+  if (readyShownAt && millis() - readyShownAt >= READY_SHOW_MS) {
+    readyShownAt = 0;
+    lineCity = ""; // still the address: a push would have reset readyShownAt
   }
 
   bool haveContent = lineAirline.length() || lineFlightAlt.length() || lineMake.length() ||

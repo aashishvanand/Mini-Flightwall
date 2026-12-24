@@ -111,6 +111,9 @@ void recordSightings() {
   if (!historySeeded) seedHistoryDedupe(now);
   for (int i = 0; i < playlistCount; i++) {
     PlaylistEntry &e = playlist[i];
+    // No route or type (yet): logging it now would use up this pass, and the
+    // details would be missing for good if a later push brings them.
+    if (e.iata.isEmpty() && e.hType.isEmpty() && e.make.isEmpty()) continue;
     if (!historyDedupe.shouldRecord(sightingKey(e).c_str(), now)) continue;
     if (!FFat.exists(HISTORY_DIR)) FFat.mkdir(HISTORY_DIR);
     e.newType = markSeen(SEEN_TYPES_FILE, seenTypes, e.hType);
