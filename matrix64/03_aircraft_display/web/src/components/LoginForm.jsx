@@ -59,18 +59,18 @@ export default function LoginForm() {
     <Stack component="form" spacing={1.5} onSubmit={save} sx={{ maxWidth: 420 }}>
       <Typography variant="subtitle2">Admin login</Typography>
       {field('currentPassword', 'Current password', { type: 'password', autoComplete: 'current-password' })}
-      {field('adminUser', 'User name', { autoComplete: 'username', inputProps: { maxLength: 32 } })}
+      {field('adminUser', 'User name', { autoComplete: 'username', slotProps: { htmlInput: { maxLength: 32 } } })}
       {field('adminPassword', 'New password (at least 8 characters)', {
         type: 'password',
         autoComplete: 'new-password',
-        inputProps: { maxLength: 64 },
+        slotProps: { htmlInput: { maxLength: 64 } },
       })}
       {field('confirm', 'New password again', { type: 'password', autoComplete: 'new-password' })}
       {result && <Alert severity={result.severity}>{result.text}</Alert>}
       <Button type="submit" variant="outlined" disabled={saving} sx={{ alignSelf: 'flex-start' }}>
         {saving ? 'Saving...' : 'Change login'}
       </Button>
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" color="textSecondary">
         Forgotten it? Hold the board's BOOT button for 10 seconds, then set a new one from the hotspot the panel shows.
       </Typography>
     </Stack>

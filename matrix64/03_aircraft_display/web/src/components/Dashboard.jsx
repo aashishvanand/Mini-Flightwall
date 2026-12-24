@@ -54,7 +54,7 @@ export default function Dashboard({ status }) {
   };
 
   if (!status) {
-    return <Typography color="text.secondary">Loading status...</Typography>;
+    return <Typography color="textSecondary">Loading status...</Typography>;
   }
 
   const lastPush =
@@ -93,7 +93,7 @@ export default function Dashboard({ status }) {
           aria-label="Panel brightness"
           sx={{ flex: 1 }}
         />
-        <Typography variant="body2" color="text.secondary" sx={{ width: 32, textAlign: 'right' }}>
+        <Typography variant="body2" color="textSecondary" sx={{ width: 32, textAlign: 'right' }}>
           {brightness ?? '-'}
         </Typography>
         {saving && <SaveIcon fontSize="small" color="disabled" />}

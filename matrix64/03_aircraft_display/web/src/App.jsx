@@ -81,7 +81,7 @@ export default function App() {
             </Typography>
             <Box sx={{ flex: 1 }} />
             {status && (
-              <Stack direction="row" spacing={1} alignItems="center">
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <Chip size="small" label={status.nowShowing} variant="outlined" />
                 <Chip
                   size="small"
@@ -127,7 +127,7 @@ export default function App() {
               Board unreachable -- retrying{status ? '. The values below are from the last successful update.' : '.'}
             </Alert>
           )}
-          <Suspense fallback={<Typography color="text.secondary">Loading...</Typography>}>
+          <Suspense fallback={<Typography color="textSecondary">Loading...</Typography>}>
             <Component status={needsStatus ? status : undefined} />
           </Suspense>
         </Container>
