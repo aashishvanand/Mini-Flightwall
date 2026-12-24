@@ -77,8 +77,11 @@ icons/                    Legacy 24x24 raw RGB565 icon set from firmware <=1.2.x
 n8n/
   matrix64_aircraft_workflow.json   n8n workflow: OpenSky+FR24 -> adsbdb (FR24-verified) -> matrix
   airline_icons.csv       356 airline logos + the generic fallback, for the airline_icons data table
+  airports.csv            City and position of 5,892 airports, for the airports data table
 tools/
-  import_icons_n8n.py     Creates the airline_icons table in your n8n and loads a CSV into it
+  import_icons_n8n.py     Creates the airline_icons table (or, with --airports, the airports one) in your n8n and loads a CSV into it
+  build_airports.py       Regenerates n8n/airports.csv from the airport-data-js package
+  add_web_console.py      Puts the admin console into the releases' first-flash images
   convert_tiles.py        Converts source logos into airline_icons CSV rows (--csv), or legacy .bin files
   deploy_web.py           Builds web/ and pushes it to a board's FATFS partition
 ```
@@ -139,8 +142,8 @@ Every [release](../../releases) carries a ready-built firmware, so you don't nee
 | File | Use |
 |---|---|
 | `miniflightwall-<version>-ota.bin` | Update a board that's already running, any panel size (it keeps its saved size): admin console, System tab, **Firmware update** |
-| `miniflightwall-<version>-full-<size>.bin` | First flash over USB. Pick your panel's size (`64x64`, `64x32`, `80x40`, `96x48`) so the setup screen shows correctly: `esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-<version>-full-64x64.bin` |
-| `miniflightwall-<version>-web-console.zip` | The admin console: unzip into `matrix64/03_aircraft_display/web/dist`, then `python3 tools/deploy_web.py <board> --skip-build` |
+| `miniflightwall-<version>-full-<size>.bin` | First flash over USB, admin console included. **Erases everything on the board**, saved settings too. Pick your panel's size (`64x64`, `64x32`, `80x40`, `96x48`) so the setup screen shows correctly: `esptool.py --chip esp32s3 write_flash 0x0 miniflightwall-<version>-full-64x64.bin` |
+| `miniflightwall-<version>-web-console.zip` | The admin console alone, to update it on a running board (the `-ota.bin` doesn't contain it): unzip into `matrix64/03_aircraft_display/web/dist`, then `python3 tools/deploy_web.py <board> --skip-build` |
 
 Release images contain no WiFi or password: the board asks for them on first boot (see "WiFi setup"). Boards set up for signed OTA refuse them, since they're unsigned.
 
@@ -254,7 +257,8 @@ Every 30s
   -> Aircraft Found?
        true  -> Lookup Route (adsbdb, cached) -> Compare Routes -> Lookup Icon -\
                 Lookup Aircraft (adsbdb, cached) -------------------------------- >-- Merge Matrix Data
-                  -> Build Payload (Matrix64) -> Build Playlist (Matrix64) -> Push to Matrix
+                  -> Lookup Airports (Matrix64) -> Build Payload (Matrix64)
+                  -> Build Playlist (Matrix64) -> Push to Matrix
                   -> Record Push (Matrix) -> Health Alert
        false -> Sky Empty?
                   true  (EMPTY: a feed answered, nothing in range)  -> Clear Matrix
@@ -308,18 +312,23 @@ Nearest Aircraft, Lookup Route, Lookup Icon, Clear Matrix -> Track Health -> Hea
 - **Logo**: `Lookup Icon` reads the `airline_icons` data table, matching
   the airline's ICAO code, its IATA code, or the generic `00` row, and
   `Build Payload (Matrix64)` picks the best match (see "Icons" above).
+- **Airports**: when only FR24 knows the route, `Lookup Airports (Matrix64)`
+  reads both airports' city and position from the `airports` data table, for
+  the city row, the progress marker and the landing time. Without the table
+  the panel shows the two airport codes alone.
 
 Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1):
 
-1. **Load the logos.** Create an API key under **Settings > n8n API**, then:
+1. **Load the logos and airports.** Create an API key under **Settings > n8n API**, then:
    ```bash
    export N8N_URL=http://<your-n8n-host>:5678
    export N8N_API_KEY=<your key>
    python3 tools/import_icons_n8n.py
+   python3 tools/import_icons_n8n.py --airports
    ```
-   This creates the `airline_icons` table and loads 356 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`. It's safe to re-run.
+   This creates the `airline_icons` table and loads 356 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`, then the `airports` table with 5,892 airports from `n8n/airports.csv` (one request each, so it takes a while). Both are safe to re-run.
 2. **Import** `n8n/matrix64_aircraft_workflow.json` (**Workflows > Import from File**).
-3. **Open the `Lookup Icon` node and select the `airline_icons` table** (the template has a `YOUR_AIRLINE_ICONS_TABLE_ID` placeholder; table IDs differ per n8n instance). Without this step, no logo appears on the panel.
+3. **Open the `Lookup Icon` node and select the `airline_icons` table** (the template has a `YOUR_AIRLINE_ICONS_TABLE_ID` placeholder; table IDs differ per n8n instance). Without this step, no logo appears on the panel. Do the same in `Lookup Airports (Matrix64)` with the `airports` table.
 4. **Create the OpenSky credential:** an **OAuth2 API** credential named `OpenSky API` — Grant Type *Client Credentials*, Access Token URL `https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`, your [OpenSky API client](https://opensky-network.org/apidoc/rest.html#authentication) id/secret, Authentication *Send credentials in body* — and select it in **Fetch Nearby States**. n8n stores and refreshes the token encrypted, so the secret never appears in the workflow or its executions.
 5. **Fill in `Config (edit per location)`:**
    - `HOME_LAT` / `HOME_LON` — your location's coordinates (placeholders are `0` — replace before running)
@@ -380,10 +389,10 @@ flight text is used.
 
 `speedKt` / `verticalRateFpm` are `null` when the source feed didn't report
 them for that aircraft (firmware omits the line rather than showing `0`).
-`originCity`/`destCity` are only present when adsbdb's route data was trusted
-(see "n8n workflow setup" above) — a FR24-sourced route still sets
-`originCode`/`destCode`/`iconData`, just without the city names. `airline` then
-comes from the logo's row in `airline_icons`.
+`originCity`/`destCity` are airport names when adsbdb's route data was trusted
+(see "n8n workflow setup" above). For a FR24-sourced route they're city names
+from the `airports` table, or `null` when it doesn't list the airport, and
+`airline` comes from the logo's row in `airline_icons`.
 
 ## API reference (firmware)
 
@@ -610,3 +619,5 @@ months, not weeks:
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE). It covers the code, the case and the documentation, but not the airline logos (`icons/`, the `icon24` column of `n8n/airline_icons.csv`, and those in the screenshots): they're trademarks of their owners, included for personal, non-commercial display only.
+
+`n8n/airports.csv` is adapted from [airport-data-js](https://www.npmjs.com/package/airport-data-js) 4.1.2, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): fewer airports and columns, coordinates rounded, city names shortened (see `tools/build_airports.py`).
