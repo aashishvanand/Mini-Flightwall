@@ -613,7 +613,7 @@ void loop() {
 
   if (readyShownAt && millis() - readyShownAt >= READY_SHOW_MS) {
     readyShownAt = 0;
-    if (lineCity.startsWith(READY_PREFIX)) lineCity = ""; // else a push replaced it already
+    lineCity = ""; // still the address: a push would have reset readyShownAt
   }
 
   bool haveContent = lineAirline.length() || lineFlightAlt.length() || lineMake.length() ||
