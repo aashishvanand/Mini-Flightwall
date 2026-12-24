@@ -598,6 +598,42 @@ static void wifiSetup() {
   CHECK(validateSetup("Home", "", "a:b", "correct horse", false).size() == 1);  // changing admin: user checked too
 }
 
+static void radar() {
+  CHECK(radarMark(false, 201) == RadarMark::Climb && radarMark(false, -201) == RadarMark::Descend);
+  CHECK(radarMark(false, 200) == RadarMark::Level && radarMark(true, 900) == RadarMark::Emergency);
+  // Every state has its own shape.
+  std::vector<int> shapes;
+  for (RadarMark m : {RadarMark::Level, RadarMark::Climb, RadarMark::Descend, RadarMark::Emergency}) {
+    int bits = 0;
+    for (int dy = -1; dy <= 1; dy++)
+      for (int dx = -1; dx <= 1; dx++) bits = bits * 2 + radarMarkPixel(m, dx, dy);
+    for (int s : shapes) CHECK(s != bits);
+    shapes.push_back(bits);
+  }
+  CHECK(radarFresh(1, 0) && radarFresh(1, 89999) && !radarFresh(1, 90000) && !radarFresh(0, 0));
+
+  size_t n;
+  const PanelSpec *specs = panelSpecs(&n);
+  for (size_t i = 0; i < n; i++) {
+    const int w = specs[i].w, h = specs[i].h;
+    RadarLayout l = radarLayoutFor(w, h);
+    // The scope stays on the panel and clear of the text.
+    CHECK(l.cx - l.r >= 0 && l.cy - l.r >= 0 && l.cx + l.r < w && l.cy + l.r < h);
+    if (l.column) CHECK(l.cx + l.r < l.textX && l.textX + textWidthPx(5) <= w && l.distanceY + 8 <= h);
+    else CHECK(l.cy - l.r >= 8 && l.cy + l.r < l.nearest.y);
+    CHECK(l.nearest.regionX + l.nearest.regionW <= w && l.nearest.y + 8 <= h);
+    // North up, clockwise.
+    RadarPoint nn = radarPoint(l, 0, 1), e = radarPoint(l, 90, 1), s = radarPoint(l, 180, 1), we = radarPoint(l, 270, 1);
+    CHECK(nn.x == l.cx && nn.y == l.cy - l.r && e.x == l.cx + l.r && e.y == l.cy);
+    CHECK(s.x == l.cx && s.y == l.cy + l.r && we.x == l.cx - l.r && we.y == l.cy);
+    RadarPoint home = radarPoint(l, 123, 0);
+    CHECK(home.x == l.cx && home.y == l.cy);
+  }
+  CHECK(!needsScroll(7, radarLayoutFor(64, 64).nearest.avail));  // SIA1234
+  RadarPoint t = radarTick({10, 10}, 90);
+  CHECK(t.x == 14 && t.y == 10);
+}
+
 int main() {
   versions();
   offsets();
@@ -618,6 +654,7 @@ int main() {
   rare();
   panels();
   wifiSetup();
+  radar();
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

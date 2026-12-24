@@ -22,7 +22,7 @@ n8n (every 30s)
   -> HTTP POST /api/display  -> ESP32-S3 -> 64x64 HUB75 panel
 ```
 
-If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel falls back to an NTP-synced clock. A small marker in the clock's top-right corner (firmware 1.8.0+) tells a quiet sky from a problem: three amber dots mean nothing has arrived from n8n for 5 minutes, a red x means WiFi is down.
+If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel shows a radar of the aircraft farther out (firmware 1.9.0+, see [Radar](#radar-firmware-190)), or an NTP-synced clock when there are none. A small marker in the clock's top-right corner (firmware 1.8.0+) tells a quiet sky from a problem: three amber dots mean nothing has arrived from n8n for 5 minutes, a red x means WiFi is down.
 
 ## Hardware
 
@@ -35,7 +35,13 @@ If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel fa
 *SGD figures are a rough conversion at ~74.5 INR/SGD (August 2026) for reference only — check a live rate before budgeting.*
 
 You'll also need:
-- A 5V power supply sized for your panel's brightness setting (the sketches default to `setBrightness8(60)` to keep current draw modest — raise with care)
+- A 5V DC power supply of at least 4 A, which is what Waveshare recommends for this panel (rated 5V / 3A, 15 W at most). The panel comes with a power terminal adapter and a 16-pin cable, but no supply. The firmware's default brightness (60 of 255) draws much less
+- A USB-C data cable, for the first flash
+- For the [case](#case): 4 screws for the corners (4.3 mm holes, so M4) and 6 for the panel (3.4 mm holes, so M3). Those sizes are read from the version 2 model; check the screw lengths against your print and your panel's threads before buying
+
+The total above covers only the panel and the driver board; these parts and the printed case come on top.
+
+Software and accounts:
 - A machine running [n8n](https://n8n.io/) (self-hosted or cloud) to run the workflow
 - A free [OpenSky Network](https://opensky-network.org/) API client ID/secret (OAuth2 client credentials)
 
@@ -76,7 +82,7 @@ matrix64/
 icons/                    Legacy 24x24 raw RGB565 icon set from firmware <=1.2.x's SD card -- unused since 1.3.0, see "Icons"
 n8n/
   matrix64_aircraft_workflow.json   n8n workflow: OpenSky+FR24 -> adsbdb (FR24-verified) -> matrix
-  airline_icons.csv       356 airline logos + the generic fallback, for the airline_icons data table
+  airline_icons.csv       357 airline logos + the generic fallback, for the airline_icons data table
   airports.csv            City and position of 5,892 airports, for the airports data table
 tools/
   import_icons_n8n.py     Creates the airline_icons table (or, with --airports, the airports one) in your n8n and loads a CSV into it
@@ -197,7 +203,7 @@ python3 tools/import_icons_n8n.py --csv new_icons.csv
 
 Airline logos are trademarks of their respective owners. They're included for personal, non-commercial display only, and the repo's GPL-3.0 licence doesn't cover them (see [License](#license)).
 
-Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced them from a remote manifest; that path is gone as of 1.3.0. `icons/` holds those tiles. Every one is also in `n8n/airline_icons.csv`, except `rgm_logo.bin`, whose airline is still unidentified ([#10](https://github.com/aashishvanand/Mini-Flightwall/issues/10)).
+Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced them from a remote manifest; that path is gone as of 1.3.0. `icons/` holds those tiles; every one is also in `n8n/airline_icons.csv`.
 
 ### Playlist (firmware 1.5.0+)
 
@@ -211,6 +217,17 @@ the rotation or its scrolling). An emergency squawk holds the panel on that
 aircraft for as long as it's listed. The "overhead now" blink happens once per
 aircraft per pass, not every time the rotation comes back to it.
 `/api/status` reports `playlistSize` and `playlistIndex`.
+
+### Radar (firmware 1.9.0+)
+
+While there's no aircraft to show, but there are some farther out, the panel draws them on a radar instead of the clock:
+
+- Home is in the middle and north is up. The outer ring is `RADAR_RADIUS_KM` (40 km by default), the inner one half of that.
+- Each mark is an aircraft at its last reported position: an arrowhead up (green) when climbing, an arrowhead down (amber) when descending, a white plus when level, a red x with an emergency squawk. The short line shows its heading.
+- The text gives the time, the number of aircraft in range, and the nearest one's callsign and distance.
+- The rotating line is decoration. It's drawn behind everything else and says nothing about when an aircraft was heard.
+
+An aircraft inside `RADIUS_DEG` (and the bearing window, if set) replaces the radar for as long as it's there. The clock comes back when nothing is in range, or 90 seconds after the last positions arrived. To always have the clock, set `RADAR_RADIUS_KM` to `0`.
 
 ### Display layout
 
@@ -326,7 +343,7 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
    python3 tools/import_icons_n8n.py
    python3 tools/import_icons_n8n.py --airports
    ```
-   This creates the `airline_icons` table and loads 356 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`, then the `airports` table with 5,892 airports from `n8n/airports.csv` (one request each, so it takes a while). Both are safe to re-run.
+   This creates the `airline_icons` table and loads 357 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`, then the `airports` table with 5,892 airports from `n8n/airports.csv` (one request each, so it takes a while). Both are safe to re-run.
 2. **Import** `n8n/matrix64_aircraft_workflow.json` (**Workflows > Import from File**).
 3. **Open the `Lookup Icon` node and select the `airline_icons` table** (the template has a `YOUR_AIRLINE_ICONS_TABLE_ID` placeholder; table IDs differ per n8n instance). Without this step, no logo appears on the panel. Do the same in `Lookup Airports (Matrix64)` with the `airports` table.
 4. **Create the OpenSky credential:** an **OAuth2 API** credential named `OpenSky API` — Grant Type *Client Credentials*, Access Token URL `https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`, your [OpenSky API client](https://opensky-network.org/apidoc/rest.html#authentication) id/secret, Authentication *Send credentials in body* — and select it in **Fetch Nearby States**. n8n stores and refreshes the token encrypted, so the secret never appears in the workflow or its executions.
@@ -335,6 +352,7 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
    - `RADIUS_DEG` — search radius in degrees (default `0.15` ≈ ~16km)
    - `BEARING_MIN_DEG` / `BEARING_MAX_DEG` — optional viewing window: only aircraft whose bearing from home lies between these, clockwise from min, are shown (`300`/`60` wraps through north). Default `0`/`360` = off. An emergency squawk is shown even outside the window
    - `ROTATION_RADIUS_KM` — aircraft this close form the rotation pool (default `8`, 0.5 to 50); if none is, the closest one is shown
+   - `RADAR_RADIUS_KM` — range of the idle radar (default `40`, at most 100; `0` = off, keep the clock). When it's wider than `RADIUS_DEG`, both feeds are asked for the larger area, but only aircraft within `RADIUS_DEG` are ever featured
    - `MATRIX_IP` — your ESP32's LAN IP (placeholder `YOUR_MATRIX_IP`)
 6. Optional: connect a notification node (ntfy, email, ...) to **Health Alert**'s output. It emits an item when both position feeds have been down for ~5 minutes or one of them for ~30, when 10 pushes in a row to the matrix have failed, when adsbdb, the icon lookup or the clear request has failed 10 times in a row over at least 30 minutes, and once more when each recovers.
 
@@ -399,7 +417,7 @@ from the `airports` table, or `null` when it doesn't list the airport, and
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/api/display` | POST | Push a new display payload (JSON: one aircraft, or `{"aircraft": [...]}` for the playlist, 1.5.0+) -- this is what the n8n workflow calls every 30s. Answers `{"ok":true,"entries":N}` |
-| `/api/clear` | POST | Clear the display, fall back to the NTP clock |
+| `/api/clear` | POST | Clear the display and fall back to the radar or the NTP clock. Optional JSON body (1.9.0+): `{"radar":{"rangeKm":40,"total":1,"contacts":[{"flight":"SIA1","distanceKm":12.3,"bearingDeg":45,"trackDeg":270,"altitudeFt":3000,"verticalRateFpm":-900}]}}`, nearest first, at most 24 contacts; `squawk` is added for an emergency code. No body or no contacts means the clock |
 | `/debug/screenshot.bmp` | GET | Returns the current frame as a BMP -- no camera needed to see what's on the panel |
 
 The endpoints below back the admin web console at `http://<board-ip>/` (see

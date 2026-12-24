@@ -308,8 +308,11 @@ void handleClear() {
   pushStale = false;
   readyShownAt = 0;
   clearAircraftState();
-  canvas->fillScreen(0);
-  showCanvas();
+  setRadar(server.arg("plain"));
+  if (!radarUsable()) {  // the radar redraws at once; blanking it every poll would flicker
+    canvas->fillScreen(0);
+    showCanvas();
+  }
   server.send(200, "application/json", "{\"ok\":true}");
 }
 

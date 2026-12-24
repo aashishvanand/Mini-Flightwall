@@ -83,6 +83,7 @@
 #include <ArduinoJson.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Adafruit_GFX.h>
+#include <Fonts/TomThumb.h>
 #include <time.h>
 #include <atomic>
 #include <climits>
@@ -157,7 +158,7 @@ extern "C" bool verifyRollbackLater();
 // below (see parseVersion()/isVersionOlder()). Not read from a git tag or
 // any build-time codegen -- this is a plain Arduino sketch with no such
 // step -- so it's a plain literal you edit by hand alongside the change.
-#define FIRMWARE_VERSION "1.8.0"
+#define FIRMWARE_VERSION "1.9.0"
 
 #define LOG_BUFFER_SIZE 4096
 class Logger : public Print {
@@ -270,6 +271,9 @@ bool hasIcon = false;
 #define COLOR_TRACK_AHEAD RGB565(0x38, 0x38, 0x38)
 #define COLOR_EMERGENCY RGB565(0xFF, 0x30, 0x30)   // red -- the flight row during a 7500/7600/7700 squawk
 #define COLOR_OVERHEAD RGB565(0x3E, 0xE0, 0x8A)    // green -- the "overhead now" border blink
+#define COLOR_RADAR_RING RGB565(0x10, 0x50, 0x28)
+#define COLOR_RADAR_SWEEP RGB565(0x10, 0x68, 0x30)
+#define COLOR_RADAR_TEXT RGB565(0xA0, 0xA0, 0xA0)  // compass, distance and count, heading ticks
 #define COLOR_RARE RGB565(0xFF, 0xC0, 0x20)        // gold -- the rare-aircraft border
 
 // CP437 glyphs in Adafruit GFX's built-in 6x8 font (glcdfont.c) -- one byte
@@ -428,6 +432,16 @@ String lineCity = "";
 int scrollXCity = 0;
 
 unsigned long lastScroll = 0;
+
+// The idle radar (radar.ino): what the last /api/clear carried, nearest first.
+#define RADAR_MAX_CONTACTS 24
+#define RADAR_FRAME_MS 50
+#define RADAR_SWEEP_MS 4000
+std::vector<mfw::RadarContact> radarContacts;
+float radarRangeKm = 0;
+int radarTotal = 0;           // aircraft in range, also those past RADAR_MAX_CONTACTS
+unsigned long radarAt = 0;
+int scrollXRadar = 0;
 
 // Set on every /api/display push; checked in loop() (see STALE_TIMEOUT_MS)
 // so a dead n8n workflow, a downed host, or a network blip doesn't leave
@@ -666,6 +680,10 @@ void loop() {
     lastScroll = now;
     advancePlaylistIfDue();
     drawAircraft();
+  } else if (radarUsable()) {
+    if (now - lastScroll < RADAR_FRAME_MS) return;
+    lastScroll = now;
+    drawRadar();
   } else {
     if (now - lastScroll < 500) return; // clock only needs to redraw once/sec
     lastScroll = now;

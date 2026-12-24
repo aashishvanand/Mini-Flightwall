@@ -121,7 +121,8 @@ void handleStatus() {
   String nowShowing = lineFlightAlt;
   nowShowing.replace(String(GLYPH_CLIMB), "^");
   nowShowing.replace(String(GLYPH_DESCEND), "v");
-  doc["nowShowing"] = nowShowing.length() ? asciiOnly(nowShowing) : "(clock)";
+  doc["nowShowing"] = nowShowing.length() ? asciiOnly(nowShowing) : radarUsable() ? "(radar)" : "(clock)";
+  doc["radarContacts"] = radarUsable() ? radarContacts.size() : 0;  // drawn on the idle radar (1.9.0+)
   doc["route"] = lineIata.length() ? asciiOnly(lineIata) : "";
   doc["playlistSize"] = playlistCount;          // aircraft in the last push (1.5.0+)
   doc["playlistIndex"] = playlistIndex;        // which one is on screen, 0-based; -1 = none
