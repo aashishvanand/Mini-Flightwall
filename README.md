@@ -22,7 +22,7 @@ n8n (every 30s)
   -> HTTP POST /api/display  -> ESP32-S3 -> 64x64 HUB75 panel
 ```
 
-If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel falls back to an NTP-synced clock.
+If nothing is found nearby, n8n instead calls `POST /api/clear` and the panel falls back to an NTP-synced clock. A small marker in the clock's top-right corner (firmware 1.8.0+) tells a quiet sky from a problem: three amber dots mean nothing has arrived from n8n for 5 minutes, a red x means WiFi is down.
 
 ## Hardware
 
@@ -50,7 +50,7 @@ Since firmware 1.6.0, one firmware build drives any of these. Choose the panel o
 | 80×40 | P4 | 16 px logo + flight and type, airline, route, cities | Auto (shift register) | Standard | 1/20 scan, uses E (set automatically). Not yet tested on hardware: if the image is banded, try the other driver and decoder |
 | 96×48 | P2.5 flexible | airline, flight, 16 px logo + make and type, route, cities | Auto (shift register) | **SM5368** | Newer (V2) panels use the SM5368 decoder and have red and blue swapped: set **Row decoder = SM5368** and tick **Swap red and blue** |
 
-On the smaller layouts the board scales the pushed 24×24 logo down to 16×16 and puts the registration after the type (`A359 9V-SHM`). On 64×32 the airline name leads the scrolling city row. The n8n workflow doesn't need to know which panel is fitted.
+On the smaller layouts the board scales the pushed 24×24 logo down to 16×16 and puts the registration after the type (`A359 9V-SHM`). On 64×32 the airline name is part of the scrolling city row, before the cities. The n8n workflow doesn't need to know which panel is fitted.
 
 **Why the panel isn't detected automatically:** HUB75 is a one-way interface. The board sends pixel data, row addresses and clock pulses, and the panel sends nothing back: no ID chip, no return wire. Driving a 64×32 panel as if it were 64×64 doesn't fail on the board's side; the panel just shows garbled rows. The driver chip and row decoder can't be sensed either. So the panel is chosen by the person who can see it: once, on the Config tab. Nothing needs to be hardcoded or reflashed.
 
@@ -67,16 +67,16 @@ Sources for the per-panel settings: Waveshare's [RGB-Matrix-P4-80x40 page](https
 ## Repo layout
 
 ```
-case/                     3D-printable enclosure (STEP): front bezel, back shell, and the assembly
+case/                     3D-printable enclosure: front bezel and back shell (v2/ is the current one)
 matrix64/
   03_aircraft_display/    Aircraft Overhead Display -- production firmware
     web/                  Admin console SPA (React + MUI) -- deployed to the board's
                           FATFS partition, not baked into the firmware, see
                           "Admin web console" below
-icons/                    Legacy 24x24 raw RGB565 icon set from firmware <=1.2.x's SD card -- unused since 1.3.0
+icons/                    Legacy 24x24 raw RGB565 icon set from firmware <=1.2.x's SD card -- unused since 1.3.0, see "Icons"
 n8n/
   matrix64_aircraft_workflow.json   n8n workflow: OpenSky+FR24 -> adsbdb (FR24-verified) -> matrix
-  airline_icons.csv       345 airline logos + the generic fallback, for the airline_icons data table
+  airline_icons.csv       356 airline logos + the generic fallback, for the airline_icons data table
 tools/
   import_icons_n8n.py     Creates the airline_icons table in your n8n and loads a CSV into it
   convert_tiles.py        Converts source logos into airline_icons CSV rows (--csv), or legacy .bin files
@@ -99,13 +99,17 @@ No SD card is needed (since firmware 1.3.0 -- icons arrive inline with every pus
 
 ### Case
 
-`case/` has a two-piece printable enclosure as STEP files, commissioned by Aashish Vivekanand for this project. Most slicers (Bambu Studio, OrcaSlicer, PrusaSlicer) import STEP directly.
+`case/` has a two-piece printable enclosure, commissioned by Aashish Vivekanand for this project. **Print version 2**, in `case/v2/`: it comes as STL and as STEP. Most slicers (Bambu Studio, OrcaSlicer, PrusaSlicer) import either.
 
 | File | Part | Size (mm) |
 |---|---|---|
-| `mini_flightwall_case_front.step` | Front bezel: panel window, 6 counterbored panel screws | 143.9 × 143.9 × 20 |
-| `mini_flightwall_case_back.step` | Back shell: room for the driver board and wiring, keyhole wall-mount slot | 143.9 × 143.9 × 38.4 |
-| `mini_flightwall_case_assembly.step` | Both parts in position, for reference only (don't print this one) | 143.9 × 143.9 × 58.4 |
+| `v2/mini_flightwall_case_front_v2` | Front bezel: panel window, 6 counterbored panel screws | 143.9 × 143.9 × 21.5 |
+| `v2/mini_flightwall_case_back_v2` | Back shell: room for the driver board and wiring | 143.9 × 143.9 × 38.4 |
+| `mini_flightwall_case_front.step` | Version 1 front bezel: panel window, 6 counterbored panel screws | 143.9 × 143.9 × 20 |
+| `mini_flightwall_case_back.step` | Version 1 back shell: room for the driver board and wiring, keyhole wall-mount slot | 143.9 × 143.9 × 38.4 |
+| `mini_flightwall_case_assembly.step` | Version 1 parts in position, for reference only (don't print this one) | 143.9 × 143.9 × 58.4 |
+
+Version 2's front is 1.5 mm deeper than version 1's, and its six panel screw holes are 3.4 mm wide instead of 2.8 mm.
 
 Four corner screws join the two halves. A 35 mm slot on the side, cut across the seam, lets the USB-C cable out sideways so the case can sit flush against a wall.
 
@@ -152,6 +156,8 @@ WiFi and the admin login are stored on the board, not compiled in:
 
 A board that can't join its saved network (wrong password, new router, moved house) opens the same hotspot after 30 seconds at boot, or after 5 minutes offline, while it keeps retrying. It closes again once the board is back online. On a board that already has an admin password, the setup page asks for it before changing the network. Once online, the admin console's WiFi tab can switch networks too.
 
+**Forgotten admin login** (firmware 1.8.0+): hold the board's BOOT button for 10 seconds. The hotspot opens, and its setup page asks for a new login instead of the old one; leave the network name empty to keep the current network. This also sets a first password on a board whose WiFi was built in. The hotspot closes after 10 minutes if nobody joins. To change a login you know, use the System tab.
+
 `secrets.h` is optional: if a build has one, its WiFi and admin values are copied to the board on first boot (and again whenever you change them in `secrets.h`).
 
 ## Firmware setup
@@ -159,7 +165,7 @@ A board that can't join its saved network (wrong password, new router, moved hou
 1. **Panel bring-up test** (not included here): run Waveshare's own stock examples (`01_SimpleTestShapes` / `07_Pixel_Mapping_Test`) with `PANEL_RES_Y` changed to 64, to confirm the panel lights up correctly before writing any custom code. An earlier bring-up sketch of our own (`matrix64/02_http_display` -- WiFi + a bare HTTP endpoint, validating networking and the double-buffer/flip drawing pattern) has since been removed now that the production firmware is working end-to-end; those config decisions (panel driver, GPIO wiring, buffer-flip timing) are documented inline in `03_aircraft_display.ino` instead.
 2. **Aircraft Overhead Display** — `matrix64/03_aircraft_display`: the production firmware — renders the aircraft layout from each n8n push (airline logo included inline), and falls back to an NTP clock when idle. Also serves `/debug/screenshot.bmp` so you can see exactly what's on the panel from a browser, no camera needed.
 
-   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing), `setup.ino` (stored credentials, setup hotspot and page). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. The workflow's Code nodes have tests too: `node --test tests/n8n/*.test.js`. New globals go in the main tab.
+   The sketch is split into Arduino tabs (the IDE shows them all; the build joins them after the main file): `03_aircraft_display.ino` holds the includes, configuration, every global and `setup()`/`loop()`; `boot.ino` (reset reasons, OTA image verification, watchdog), `connectivity.ino` (FATFS, panel, mDNS, WiFi, timezone/NTP), `display_api.ino` (`/api/display`, `/api/clear`, screenshot), `ota.ino`, `status_api.ino`, `web_console.ino` (admin console files, staged deploy, FATFS format), `server.ino` (auth, `/api/config`, routes) and `render.ino` (drawing), `setup.ino` (stored credentials, setup hotspot and page). Pure logic is in `logic.h`, host-tested with `make -C tests/firmware`. The workflow's Code nodes have tests too: `node --test tests/n8n/*.test.js`, and so do the console's timezone rules: `node --test tests/web/*.test.mjs`. New globals go in the main tab.
 
 Optionally, to build your WiFi and admin login in instead of using the setup hotspot:
 
@@ -186,15 +192,17 @@ python3 tools/import_icons_n8n.py --csv new_icons.csv
 
 `convert_tiles.py` uses emblem-focus detection: it crops tightly around the logo's actual mark (bird, crane, flag, flower) so it fills the 24×24 tile instead of sitting small in a letterboxed square. Rows are upserted by `code`, so re-importing replaces an existing logo. Each `icao` must belong to only one row; a wrong ICAO code puts the wrong logo on screen, so leave it blank if unsure and the row matches on IATA alone.
 
-Airline logos are trademarks of their respective owners. They're included for personal, non-commercial display only.
+Airline logos are trademarks of their respective owners. They're included for personal, non-commercial display only, and the repo's GPL-3.0 licence doesn't cover them (see [License](#license)).
 
-Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced them from a remote manifest (`tools/sync_icons_r2.sh`); that path is gone as of 1.3.0. `icons/` is kept for reference only.
+Firmware up to 1.2.x instead preloaded `icons/*.bin` from an SD card and synced them from a remote manifest; that path is gone as of 1.3.0. `icons/` holds those tiles. Every one is also in `n8n/airline_icons.csv`, except `rgm_logo.bin`, whose airline is still unidentified ([#10](https://github.com/aashishvanand/Mini-Flightwall/issues/10)).
 
 ### Playlist (firmware 1.5.0+)
 
 The matrix shows every aircraft in the rotation pool (within 8 km by default), not just
 one per poll. Each push carries up to 6 aircraft, nearest first, and the panel
-shows each for 10 seconds before moving to the next. A new push replaces the
+shows each for 10 seconds, or until the city row has scrolled through once
+(20 seconds at most), before moving to the next. Next is always the one shown
+longest ago (1.8.0+), so none is skipped when the distances change. A new push replaces the
 list but keeps the aircraft that's on screen (the 30s re-push doesn't restart
 the rotation or its scrolling). An emergency squawk holds the panel on that
 aircraft for as long as it's listed. The "overhead now" blink happens once per
@@ -219,7 +227,7 @@ Five sections of 6×8 px text (size 1), separated by 2 px gaps. The logo sits at
 
 - **Logo**: 24×24 px at x 0–23, y 20–43, drawn from the push's `iconData` (see "Icons" above). If a push has no valid icon, that space stays blank and the text column doesn't move.
 - **Beside the logo**: make, ICAO type and registration on three 8px rows starting at x 26, which exactly fill the logo's 24px height (a 6-character registration like `9V-SMA` exactly fills the column; anything longer scrolls within it). Before 1.3.1 there were only make and type, spaced out at y 24 and y 34.
-- **City row** (firmware 1.5.0+): when the payload has `etaMin`, a rough time to the destination follows the city names: `Singapore Changi -> Soekarno-Hatta   lands ~1h 23m`.
+- **City row** (firmware 1.5.0+): when the payload has `etaMin`, a rough time to the destination: `lands ~1h 23m   Singapore Changi -> Soekarno-Hatta`. It comes first since 1.8.0, so it's read before the panel moves on. "International" and "Airport" are left out of the names.
 - **Overhead now** (firmware 1.5.0+): when the shown aircraft comes within 3 km of home (`overhead: true`), the panel's 1px border blinks green three times (~1.5s). The 30s re-push of the same aircraft doesn't blink again; a different flight arriving overhead does.
 - **Other rows** stay still when the text fits, and scroll when it doesn't. The flight/altitude row is usually long enough to scroll.
 - **Emergency squawk** (firmware 1.5.0+): when the payload carries `squawk` with 7500 (unlawful interference), 7600 (radio failure) or 7700 (general emergency), the code leads the flight row (`7700 SQ12   35000ft▲ 460kt`) and the whole row is drawn red. The text carries the meaning; the color reinforces it.
@@ -309,7 +317,7 @@ Setup (needs an n8n version with Data tables, and the n8n API enabled for step 1
    export N8N_API_KEY=<your key>
    python3 tools/import_icons_n8n.py
    ```
-   This creates the `airline_icons` table and loads 345 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`. It's safe to re-run.
+   This creates the `airline_icons` table and loads 356 airline logos plus the generic fallback tail from `n8n/airline_icons.csv`. It's safe to re-run.
 2. **Import** `n8n/matrix64_aircraft_workflow.json` (**Workflows > Import from File**).
 3. **Open the `Lookup Icon` node and select the `airline_icons` table** (the template has a `YOUR_AIRLINE_ICONS_TABLE_ID` placeholder; table IDs differ per n8n instance). Without this step, no logo appears on the panel.
 4. **Create the OpenSky credential:** an **OAuth2 API** credential named `OpenSky API` — Grant Type *Client Credentials*, Access Token URL `https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`, your [OpenSky API client](https://opensky-network.org/apidoc/rest.html#authentication) id/secret, Authentication *Send credentials in body* — and select it in **Fetch Nearby States**. n8n stores and refreshes the token encrypted, so the secret never appears in the workflow or its executions.
@@ -372,10 +380,10 @@ flight text is used.
 
 `speedKt` / `verticalRateFpm` are `null` when the source feed didn't report
 them for that aircraft (firmware omits the line rather than showing `0`).
-`originCity`/`destCity`/`airline` are only present when adsbdb's route data
-was trusted (see "n8n workflow setup" above) — a FR24-sourced route still
-sets `originCode`/`destCode`/`iconData`, just without the city names or airline
-name adsbdb would have added.
+`originCity`/`destCity` are only present when adsbdb's route data was trusted
+(see "n8n workflow setup" above) — a FR24-sourced route still sets
+`originCode`/`destCode`/`iconData`, just without the city names. `airline` then
+comes from the logo's row in `airline_icons`.
 
 ## API reference (firmware)
 
@@ -393,19 +401,20 @@ normal operation, they exist for the page's own JS to call.
 |---|---|---|
 | `/` | GET | Admin dashboard -- live preview, status, WiFi scan, config, log, reboot, firmware update |
 | `/api/status` | GET | JSON status snapshot (uptime, heap/PSRAM, WiFi, whether an icon is showing, current config, what's showing) |
-| `/api/config` | POST | Update hostname / brightness / timezone override / night mode / NTP server / rare-aircraft alerts (`rareEnabled`, `rareTypes`, `rareFirstType`, `rareFirstReg`; 1.5.0+) / LED panel (`panel` = `64x64`/`64x32`/`80x40`/`96x48`, `panelDriver` = `auto`/`shiftreg`/`fm6126a`, `panelDecoder` = `standard`/`sm5368`, `panelSwapRB`, `panelClkPhase`; 1.6.0+, applied on reboot) (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
+| `/api/config` | POST | Update hostname / brightness / timezone override (`tzOverrideEnabled`, `tzOffset`; 1.8.0+ also `tzRule`, a POSIX daylight-saving rule, and `tzZone`, its name) / night mode / NTP server / rare-aircraft alerts (`rareEnabled`, `rareTypes`, `rareFirstType`, `rareFirstReg`; 1.5.0+) / LED panel (`panel` = `64x64`/`64x32`/`80x40`/`96x48`, `panelDriver` = `auto`/`shiftreg`/`fm6126a`, `panelDecoder` = `standard`/`sm5368`, `panelSwapRB`, `panelClkPhase`; 1.6.0+, applied on reboot) (form-encoded, persisted to NVS). Only the fields sent change (booleans as `1`/`0`); all fields are validated first and a `422` lists every bad one, with nothing saved. Answers `{"ok":true,"rebootRequired":...}`. **Auth** |
+| `/api/login` | POST | Change the admin login (1.8.0+; form-encoded `currentPassword`, `adminUser`, `adminPassword`), effective at once. **Auth** |
 | `/api/reboot` | POST | Reboot the board. **Auth** |
 | `/api/log` | GET | Tail of the in-memory log ring buffer (plain text) |
 | `/api/wifi/scan` | GET | JSON list of nearby networks (SSID, BSSID, channel, RSSI; blocks ~1-2s, the panel's scroll pauses). **Auth**, except from the setup hotspot |
 | `/setup` | GET | The WiFi setup page (setup hotspot only; see "WiFi setup") |
-| `/api/setup` | POST | Save a WiFi network (form-encoded `ssid`, `password`, optional `panel` = `64x64`/`64x32`/`80x40`/`96x48`; plus `adminUser`/`adminPassword` while no admin password is set) and reboot onto it. From the setup hotspot: no login while no admin password is set, otherwise `currentPassword`. From the home network: **Auth** |
+| `/api/setup` | POST | Save a WiFi network (form-encoded `ssid`, `password`, optional `panel` = `64x64`/`64x32`/`80x40`/`96x48`; plus `adminUser`/`adminPassword` while no admin password is set, or after holding the BOOT button) and reboot onto it. From the setup hotspot: no login while no admin password is set, otherwise `currentPassword`. From the home network: **Auth** |
 | `/api/ota` | POST | Flash a new firmware `.bin` (multipart/form-data: optional `version`, `size` -- required for signed OTA -- then the file) and reboot into it. A request without a file is refused. **Auth** -- see "OTA firmware updates" below |
 | `/api/web/clear` | POST | Empty the staging area `/web.next/` ahead of a deploy. **Auth** |
 | `/api/web/upload` | POST | Write one file (multipart, field `file`, filename = the relative target path, e.g. `assets/index-XYZ.js.gz`) into `/web.next/`. Safe relative `.gz` paths only, 4MB per file; answers with the bytes written. **Auth**. Used by `tools/deploy_web.py` |
 | `/api/web/commit` | POST | Swap the staged `/web.next/` in for the live `/web/` (refused unless it has an `index.html.gz`). **Auth** |
 | `/api/history` | GET | The flight history log (1.5.0+): one JSON object per line, oldest first (`application/x-ndjson`), `{"t":unix-seconds,"id","f":flight,"al":airline,"o","d":route,"ty":type,"r":registration}`, plus `"nt":1` / `"nr":1` on the first sighting ever of that type / registration. See "Flight history" below |
 | `/api/history/clear` | POST | Delete the flight history and the seen type/registration sets. **Auth** |
-| `/api/fat/format` | POST | Erase and re-create the FATFS partition -- the recovery path if it stops mounting (the firmware never formats a previously working partition by itself). Erases the admin console; redeploy it afterwards. **Auth** |
+| `/api/fat/format` | POST | Erase and re-create the FATFS partition -- the recovery path if it stops mounting (the firmware never formats a previously working partition by itself). Erases the admin console (redeploy it afterwards) and the flight history. **Auth** |
 
 **Auth** = HTTP Basic Auth with `ADMIN_USER`/`ADMIN_PASSWORD`, plus a same-origin check (a request whose `Origin` isn't the board itself is refused). Until an admin password is set (setup page, or `secrets.h`), all of these writes are refused outright. `/api/display` rejects bodies over 16KB (4KB before 1.5.0) and caps every text field; text is converted from UTF-8 to the panel font's code page, so accented city and airline names render properly.
 
@@ -550,8 +559,7 @@ python3 $TOOL --extract-pubkey ~/.config/miniflightwall/ota_private_key.pem \
 Then flash once over USB (the board must be running a key-aware build before
 it can verify anything). From then on, sign every OTA image:
 `python3 $TOOL --bin 03_aircraft_display.ino.bin --key ~/.config/miniflightwall/ota_private_key.pem --out signed.bin`
-and upload `signed.bin` (`deploy_all.sh` does this when `MFW_OTA_KEY` points
-at the private key). `ota_public_key.*` and `*.pem` are gitignored; keep the
+and upload `signed.bin`. `ota_public_key.*` and `*.pem` are gitignored; keep the
 private key backed up and out of the repo -- without it, only a USB flash
 can update the board.
 
@@ -583,9 +591,15 @@ months, not weeks:
   nudges it with a reconnect on a backoff (5s doubling to 5 minutes) if it
   stays down, instead of hammering `WiFi.reconnect()` every 5 seconds.
   Uploads feed the watchdog only while data keeps arriving.
-- **Timezone**: the auto (IP-geolocated) UTC offset is re-resolved once a
-  day, so DST changes are picked up without a reboot. `/api/status` reports
-  the offset actually in use (`activeTzOffsetSec`, `tzSource`).
+- **Timezone**: the auto (IP-geolocated) UTC offset is looked up at boot and
+  once a day, in the background, so DST changes are picked up without a
+  reboot. A failed lookup is retried after 5 minutes, backing off to an hour;
+  until one succeeds the clock uses the last offset looked up. A zone chosen
+  on the Config tab is stored with its daylight-saving rule (1.8.0+), so the
+  board changes the clock by itself. A few zones follow no fixed rule (Morocco,
+  for one): those keep the offset of the day you saved it, and the tab says
+  so. `/api/status` reports the offset in use (`activeTzOffsetSec`) and where
+  it came from (`tzSource`: `manual`, `auto`, `saved` or `fallback`).
 - **Scrolling**: a re-push of the same aircraft (every 30s, with fresh
   altitude/progress) no longer restarts lines that are mid-scroll.
 - **Night mode**: optional brightness schedule (Config section of `/`) --
@@ -595,4 +609,4 @@ months, not weeks:
 
 ## License
 
-GPL-3.0 — see [LICENSE](LICENSE).
+GPL-3.0 — see [LICENSE](LICENSE). It covers the code, the case and the documentation, but not the airline logos (`icons/`, the `icon24` column of `n8n/airline_icons.csv`, and those in the screenshots): they're trademarks of their owners, included for personal, non-commercial display only.
